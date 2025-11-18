@@ -866,36 +866,225 @@ export class AIChatWebSocket extends DurableObject {
 
   private async handleStreamingChat(session: ChatSession, message: any) {
     try {
-      // Create stream tracking key
       const streamKey = `${session.id}-${message.messageId}`
-      this.activeStreams.set(streamKey, true) // Mark as active
-      
-      // Send stream start
+      this.activeStreams.set(streamKey, true)
+
+      aiLogger.info('Starting AI SDK streaming', {
+        sessionId: session.id,
+        messageId: message.messageId,
+        userId: message.userId,
+        organizationId: message.organizationId,
+        agentId: message.agentId
+      })
+
+      // Step 1: Load context (memories + RAG)
+      let systemMessage = ''
+      let agentInstructions = ''
+
+      // Load agent instructions if agentId provided
+      if (message.agentId && message.organizationId) {
+        const sqlClient = neon(this.env.DATABASE_URL)
+        const db = drizzle(sqlClient, { schema: { agents } })
+
+        const agent = await db.query.agents.findFirst({
+          where: and(
+            eq(agents.id, message.agentId),
+            eq(agents.organizationId, message.organizationId)
+          )
+        })
+
+        if (agent) {
+          agentInstructions = agent.instructions || ''
+          aiLogger.info('Loaded agent instructions', { agentId: message.agentId })
+        }
+      }
+
+      // Load RAG context if agent has KB
+      let knowledgeBaseContext = ''
+      if (message.agentId && message.organizationId && message.content) {
+        knowledgeBaseContext = await this.performRAGSearch(
+          message.agentId,
+          message.content,
+          message.organizationId
+        )
+      }
+
+      // Load user memories
+      let memoryContext = ''
+      if (message.userId && message.organizationId) {
+        const sqlClient = neon(this.env.DATABASE_URL)
+        const db = drizzle(sqlClient, { schema: { memories } })
+
+        const userMemories = await db
+          .select()
+          .from(memories)
+          .where(
+            and(
+              eq(memories.userId, message.userId),
+              eq(memories.organizationId, message.organizationId)
+            )
+          )
+          .orderBy(asc(memories.category), desc(memories.createdAt))
+
+        if (userMemories.length > 0) {
+          const categories = {
+            business_info: 'Business Information',
+            target_audience: 'Target Audience',
+            offers: 'Offers & Services',
+            current_projects: 'Current Projects',
+            challenges: 'Challenges & Pain Points',
+            goals: 'Goals & Objectives',
+            personal_info: 'Personal Context',
+          }
+
+          let formatted = '\n\n═══ USER BUSINESS CONTEXT ═══\n'
+          for (const [categoryKey, categoryLabel] of Object.entries(categories)) {
+            const categoryMemories = userMemories.filter((m: any) => m.category === categoryKey)
+            if (categoryMemories.length > 0) {
+              formatted += `\n${categoryLabel}:\n`
+              categoryMemories.forEach((mem: any) => {
+                formatted += `  • ${mem.key}: ${mem.value}\n`
+              })
+            }
+          }
+          formatted += '\n═══════════════════════════════'
+          memoryContext = formatted
+        }
+      }
+
+      // Build system message
+      systemMessage = agentInstructions + knowledgeBaseContext + memoryContext
+
+      // Step 2: Define tools
+      const tools: Record<string, any> = {}
+
+      // queryMemories tool
+      if (message.userId && message.organizationId) {
+        tools.queryMemories = tool({
+          description: 'Search user memories for specific information about their business, goals, personal details, etc.',
+          parameters: z.object({
+            query: z.string().describe('What information to search for in memories'),
+          }),
+          execute: async ({ query }) => {
+            return await this.queryMemoriesHelper(query, message.userId, message.organizationId)
+          },
+        })
+      }
+
+      // createDocument tool (artifacts)
+      if (message.enableArtifacts) {
+        tools.createDocument = tool({
+          description: 'Create an interactive artifact that streams to the side panel.',
+          parameters: z.object({
+            title: z.string().describe('Descriptive title for the artifact'),
+            kind: z.enum(['document', 'code', 'html', 'react']).describe('Artifact type'),
+          }),
+          execute: async ({ title, kind }) => {
+            const result = await this.createDocumentArtifact(title, kind, session, message.messageId)
+            return `Created artifact: ${title}`
+          },
+        })
+      }
+
+      // Step 3: Get AI model
+      const aiModel = getModel({
+        ANTHROPIC_API_KEY: this.env.ANTHROPIC_API_KEY,
+        OPENAI_API_KEY: this.env.OPENAI_API_KEY,
+        XAI_API_KEY: this.env.XAI_API_KEY,
+      }, session.model)
+
+      // Step 4: Stream with AI SDK
       session.socket.send(JSON.stringify({
         type: 'stream_start',
         messageId: message.messageId
       }))
 
-      // For Gemini streaming, we'll use the AI Gateway WebSocket API
-      // For now, simulate streaming with the existing HTTP API
-      if (session.model === 'gemini-2.5-flash-lite') {
-        // Use Gemini API directly for streaming
-        const response = await this.streamGeminiResponse(session, message, streamKey)
-        return response
-      } else {
-        // Use Cloudflare Workers AI for streaming
-        const response = await this.streamWorkersAIResponse(session, message, streamKey)
-        return response
+      const result = await streamText({
+        model: aiModel,
+        messages: session.messages,
+        system: systemMessage,
+        tools: Object.keys(tools).length > 0 ? tools : undefined,
+        maxSteps: 5, // Allow multi-step tool usage
+      })
+
+      // Step 5: Process stream
+      let fullContent = ''
+      const toolCalls: any[] = []
+      const toolResults: any[] = []
+
+      for await (const chunk of result.textStream) {
+        if (!this.activeStreams.get(streamKey)) {
+          aiLogger.info('Stream cancelled', { streamKey })
+          break
+        }
+
+        fullContent += chunk
+        session.socket.send(JSON.stringify({
+          type: 'stream_chunk',
+          messageId: message.messageId,
+          content: chunk,
+          done: false
+        }))
       }
 
+      // Send completion
+      if (this.activeStreams.get(streamKey)) {
+        session.socket.send(JSON.stringify({
+          type: 'stream_chunk',
+          messageId: message.messageId,
+          content: '',
+          done: true
+        }))
+      }
+
+      // Step 6: Save assistant message with parts
+      const response = await result.response
+      const parts: MessagePart[] = []
+
+      // Add text parts
+      if (fullContent) {
+        parts.push({ type: 'text', text: fullContent })
+      }
+
+      // Add tool call parts
+      if (response.toolCalls) {
+        for (const toolCall of response.toolCalls) {
+          parts.push({
+            type: 'tool-call',
+            toolCallId: toolCall.toolCallId,
+            toolName: toolCall.toolName,
+            args: toolCall.args
+          })
+        }
+      }
+
+      // Add tool result parts
+      if (response.toolResults) {
+        for (const toolResult of response.toolResults) {
+          parts.push({
+            type: 'tool-result',
+            toolCallId: toolResult.toolCallId,
+            result: toolResult.result
+          })
+        }
+      }
+
+      this.saveMessageToDB(session.id, 'assistant', fullContent, parts)
+      session.messages.push({ role: 'assistant', content: fullContent, parts })
+
+      aiLogger.info('AI SDK streaming complete', {
+        contentLength: fullContent.length,
+        toolCallsCount: response.toolCalls?.length || 0
+      })
+
     } catch (error) {
+      aiLogger.error('AI SDK streaming error', { error })
       session.socket.send(JSON.stringify({
         type: 'stream_error',
         messageId: message.messageId,
         error: error instanceof Error ? error.message : String(error)
       }))
     } finally {
-      // Clean up stream tracking
       const streamKey = `${session.id}-${message.messageId}`
       this.activeStreams.delete(streamKey)
     }
