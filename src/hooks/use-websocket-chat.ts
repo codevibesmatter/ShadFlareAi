@@ -88,6 +88,7 @@ export function useWebSocketChat({
       wsRef.current = ws
 
       ws.onopen = () => {
+        console.log('✅ WebSocket connected successfully')
         setState(prev => ({
           ...prev,
           isConnected: true,
@@ -100,9 +101,11 @@ export function useWebSocketChat({
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data)
-          
+          console.log('📨 WebSocket message:', data.type, data)
+
           switch (data.type) {
             case 'connection':
+              console.log('🔗 Connection established, sessionId:', data.sessionId)
               setState(prev => ({ ...prev, sessionId: data.sessionId }))
               break
               
@@ -206,20 +209,30 @@ export function useWebSocketChat({
         }
       }
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        console.log('🔌 WebSocket closed', {
+          code: event.code,
+          reason: event.reason,
+          wasClean: event.wasClean,
+          reconnectAttempts: reconnectAttemptsRef.current
+        })
         setState(prev => ({ ...prev, isConnected: false, isLoading: false }))
-        
+
         // Auto-reconnect logic
         if (reconnectAttemptsRef.current < maxReconnectAttempts) {
           const delay = Math.pow(2, reconnectAttemptsRef.current) * 1000 // Exponential backoff
+          console.log(`🔄 Reconnecting in ${delay}ms (attempt ${reconnectAttemptsRef.current + 1}/${maxReconnectAttempts})`)
           reconnectTimeoutRef.current = setTimeout(() => {
             reconnectAttemptsRef.current += 1
             connect()
           }, delay)
+        } else {
+          console.log('❌ Max reconnect attempts reached, giving up')
         }
       }
 
-      ws.onerror = () => {
+      ws.onerror = (error) => {
+        console.error('❌ WebSocket error:', error)
         setState(prev => ({
           ...prev,
           isConnected: false,
