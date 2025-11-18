@@ -581,6 +581,113 @@ export class AIChatWebSocket extends DurableObject {
     }
   }
 
+  // Helper method for creating document artifacts via streamObject
+  private async createDocumentArtifact(
+    title: string,
+    kind: 'document' | 'code' | 'html' | 'react',
+    session: ChatSession,
+    messageId: string
+  ): Promise<{ artifactId: string; title: string; kind: string; content: string; language?: string }> {
+    try {
+      const artifactId = nanoid()
+      aiLogger.info('Creating artifact', { artifactId, title, kind })
+
+      // Check if required API keys are available
+      if (!this.env.ANTHROPIC_API_KEY && !this.env.OPENAI_API_KEY && !this.env.XAI_API_KEY) {
+        throw new Error('No AI API keys configured')
+      }
+
+      // Get AI model instance
+      const aiModel = getModel({
+        ANTHROPIC_API_KEY: this.env.ANTHROPIC_API_KEY,
+        OPENAI_API_KEY: this.env.OPENAI_API_KEY,
+        XAI_API_KEY: this.env.XAI_API_KEY,
+      }, session.model)
+
+      // Define artifact schema
+      const artifactSchema = z.object({
+        title: z.string().describe('Title of the artifact'),
+        kind: z.enum(['document', 'text', 'code', 'html', 'react']).describe('Type of artifact'),
+        content: z.string().describe('The full content of the artifact'),
+        language: z.string().optional().describe('Programming language for code artifacts'),
+      })
+
+      // 1. Send artifact metadata (opens panel)
+      session.socket.send(JSON.stringify({
+        type: 'artifact_metadata',
+        artifactId,
+        messageId,
+        data: { id: artifactId, title, kind }
+      }))
+
+      // 2. Generate artifact content with streamObject
+      const kindPrompts: Record<string, string> = {
+        document: `Generate a well-formatted document with title: "${title}". Use markdown formatting (headers with #, **bold**, *italic*). Provide complete, substantial content.`,
+        code: `Generate complete, working code for: "${title}". Include comments and proper formatting.`,
+        html: `Generate complete HTML with inline CSS for: "${title}". Make it interactive and visually appealing.`,
+        react: `Generate a complete React component for: "${title}". Include all necessary imports and make it fully functional.`,
+      }
+
+      const { object, fullStream } = streamObject({
+        model: aiModel,
+        schema: artifactSchema,
+        prompt: kindPrompts[kind] || `Generate a ${kind} artifact with title: "${title}". Provide the full content.`,
+      })
+
+      // 3. Stream content deltas to client
+      for await (const delta of fullStream) {
+        if (delta.type === 'object' && delta.object.content) {
+          session.socket.send(JSON.stringify({
+            type: 'artifact_delta',
+            artifactId,
+            messageId,
+            data: delta.object.content
+          }))
+        }
+      }
+
+      // 4. Wait for final object
+      const finalArtifact = await object
+
+      // 5. Send completion signal
+      session.socket.send(JSON.stringify({
+        type: 'artifact_complete',
+        artifactId,
+        messageId,
+        data: finalArtifact
+      }))
+
+      // 6. Save artifact to SQLite
+      this.saveArtifactToDB(session.id, messageId, {
+        id: artifactId,
+        title: finalArtifact.title,
+        description: `${kind} artifact`,
+        type: kind,
+        content: finalArtifact.content,
+        language: finalArtifact.language,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      })
+
+      aiLogger.info('Artifact creation complete', {
+        artifactId,
+        contentLength: finalArtifact.content?.length || 0
+      })
+
+      return {
+        artifactId,
+        title: finalArtifact.title,
+        kind: finalArtifact.kind,
+        content: finalArtifact.content,
+        language: finalArtifact.language
+      }
+
+    } catch (error) {
+      aiLogger.error('Artifact creation failed', { error })
+      throw error
+    }
+  }
+
   // Parse artifacts from content and save to database
   private async parseAndSaveArtifacts(sessionId: string, messageId: string, content: string) {
     try {
