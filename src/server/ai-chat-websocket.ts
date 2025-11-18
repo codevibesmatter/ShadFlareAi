@@ -4,11 +4,28 @@ import { webSocketLog, aiLog } from '../lib/logger'
 const wsLog = webSocketLog('src/server/ai-chat-websocket.ts')
 const aiLogger = aiLog('src/server/ai-chat-websocket.ts')
 
+// AI SDK v5 message part types
+interface MessagePart {
+  type: 'text' | 'tool-call' | 'tool-result'
+  text?: string
+  toolCallId?: string
+  toolName?: string
+  args?: Record<string, unknown>
+  result?: unknown
+}
+
+// Message format supporting both legacy (content only) and AI SDK v5 (with parts)
+interface ChatMessage {
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  parts?: MessagePart[]
+}
+
 interface ChatSession {
   id: string
   socket: WebSocket
   model: string
-  messages: Array<{ role: 'user' | 'assistant', content: string }>
+  messages: ChatMessage[]
 }
 
 export class AIChatWebSocket extends DurableObject {
@@ -29,9 +46,21 @@ export class AIChatWebSocket extends DurableObject {
         session_id TEXT NOT NULL,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
+        parts TEXT,
         timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `)
+
+    // Migration: Add parts column if it doesn't exist (for existing DOs)
+    try {
+      this.ctx.storage.sql.exec(`
+        ALTER TABLE chat_messages ADD COLUMN parts TEXT
+      `)
+      wsLog.info('Added parts column to chat_messages table')
+    } catch (error) {
+      // Column already exists, ignore error
+      wsLog.debug('parts column already exists or migration failed', { error })
+    }
     
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS artifacts (
@@ -255,20 +284,42 @@ export class AIChatWebSocket extends DurableObject {
   }
 
   // SQLite helper methods
-  private loadMessagesFromDB(sessionId: string): Array<{role: string, content: string}> {
+  private loadMessagesFromDB(sessionId: string): ChatMessage[] {
     const cursor = this.ctx.storage.sql.exec(
-      'SELECT role, content FROM chat_messages WHERE session_id = ? ORDER BY timestamp ASC LIMIT 50',
+      'SELECT role, content, parts FROM chat_messages WHERE session_id = ? ORDER BY timestamp ASC LIMIT 50',
       sessionId
     )
-    return cursor.toArray()
+    const rows = cursor.toArray() as Array<{ role: string; content: string; parts: string | null }>
+
+    // Convert database rows to ChatMessage format
+    return rows.map(row => {
+      const message: ChatMessage = {
+        role: row.role as 'user' | 'assistant' | 'system',
+        content: row.content
+      }
+
+      // Parse parts JSON if present
+      if (row.parts) {
+        try {
+          message.parts = JSON.parse(row.parts)
+        } catch (error) {
+          wsLog.error('Failed to parse message parts from database', { error })
+        }
+      }
+
+      return message
+    })
   }
 
-  private saveMessageToDB(sessionId: string, role: string, content: string) {
+  private saveMessageToDB(sessionId: string, role: string, content: string, parts?: MessagePart[]) {
+    const partsJson = parts ? JSON.stringify(parts) : null
+
     this.ctx.storage.sql.exec(
-      'INSERT INTO chat_messages (session_id, role, content) VALUES (?, ?, ?)',
+      'INSERT INTO chat_messages (session_id, role, content, parts) VALUES (?, ?, ?, ?)',
       sessionId,
       role,
-      content
+      content,
+      partsJson
     )
   }
 
