@@ -228,7 +228,7 @@ function ChatPage() {
       )
     }, []),
 
-    onArtifactComplete: useCallback(({ artifactId, artifact: finalData }) => {
+    onArtifactComplete: useCallback(({ artifactId, messageId, artifact: finalData }) => {
       // Finalize artifact with complete data
       setArtifacts((prev) =>
         prev.map((artifact) => {
@@ -246,6 +246,7 @@ function ChatPage() {
               type: finalType,
               language: finalData.language || artifact.language,
               updatedAt: Date.now(),
+              metadata: { messageId }, // Store messageId for saving later
             }
           }
           return artifact

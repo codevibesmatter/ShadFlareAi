@@ -34,7 +34,7 @@ interface UseWebSocketChatProps {
   enableArtifacts?: boolean
   onArtifactMetadata?: (data: { artifactId: string; metadata: any }) => void
   onArtifactDelta?: (data: { artifactId: string; delta: any }) => void
-  onArtifactComplete?: (data: { artifactId: string; artifact: any }) => void
+  onArtifactComplete?: (data: { artifactId: string; messageId: string; artifact: any }) => void
 }
 
 export function useWebSocketChat({
@@ -204,6 +204,7 @@ export function useWebSocketChat({
               if (onArtifactCompleteRef.current) {
                 onArtifactCompleteRef.current({
                   artifactId: data.artifactId,
+                  messageId: data.messageId,
                   artifact: data.data
                 })
               }
