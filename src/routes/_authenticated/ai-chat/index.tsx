@@ -488,8 +488,8 @@ function ChatPage() {
           >
             <PromptInputBody>
               <PromptInputTextarea
-                placeholder="Send a message..."
-                disabled={status === 'submitted' || status === 'streaming'}
+                placeholder={!isConnected ? "Connecting..." : "Send a message..."}
+                disabled={!isConnected || status === 'submitted' || status === 'streaming'}
               />
             </PromptInputBody>
 
