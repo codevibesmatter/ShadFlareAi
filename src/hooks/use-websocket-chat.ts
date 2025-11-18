@@ -27,12 +27,20 @@ interface UseWebSocketChatProps {
   model: string
   enableFunctionCalling?: boolean
   autoConnect?: boolean
+  userId?: string
+  organizationId?: string
+  agentId?: string
+  enableArtifacts?: boolean
 }
 
 export function useWebSocketChat({
   model,
   enableFunctionCalling = false,
-  autoConnect = true
+  autoConnect = true,
+  userId,
+  organizationId,
+  agentId,
+  enableArtifacts = false
 }: UseWebSocketChatProps): [WebSocketChatState, WebSocketChatActions] {
   const [state, setState] = useState<WebSocketChatState>({
     messages: [],
@@ -141,6 +149,21 @@ export function useWebSocketChat({
             case 'model_changed':
               // Model successfully changed
               break
+
+            case 'artifact_metadata':
+              // Artifact creation started - handle in parent component
+              console.log('🎨 Artifact metadata:', data)
+              break
+
+            case 'artifact_delta':
+              // Artifact content streaming - handle in parent component
+              console.log('📝 Artifact delta')
+              break
+
+            case 'artifact_complete':
+              // Artifact generation complete - handle in parent component
+              console.log('✅ Artifact complete:', data)
+              break
           }
         } catch (err) {
           console.error('Failed to parse WebSocket message:', err)
@@ -219,14 +242,18 @@ export function useWebSocketChat({
       error: null
     }))
 
-    // Send to WebSocket
+    // Send to WebSocket with full context
     wsRef.current.send(JSON.stringify({
       type: 'chat',
       content,
       messageId: id,
-      enableFunctionCalling
+      enableFunctionCalling,
+      userId,
+      organizationId,
+      agentId,
+      enableArtifacts
     }))
-  }, [enableFunctionCalling])
+  }, [enableFunctionCalling, userId, organizationId, agentId, enableArtifacts])
 
   const changeModel = useCallback((newModel: string) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
