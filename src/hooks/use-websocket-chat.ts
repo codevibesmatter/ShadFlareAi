@@ -328,16 +328,18 @@ export function useWebSocketChat({
     connect()
   }, [connect])
 
-  // Auto-connect on mount
+  // Auto-connect on mount (only once)
   useEffect(() => {
     if (autoConnect) {
       connect()
     }
 
+    // Only disconnect on true unmount, not on re-renders
     return () => {
       disconnect()
     }
-  }, [autoConnect, connect, disconnect])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoConnect]) // Only depend on autoConnect to avoid disconnect/reconnect cycles
 
   // Cleanup on unmount
   useEffect(() => {
