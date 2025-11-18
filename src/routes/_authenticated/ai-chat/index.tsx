@@ -176,6 +176,7 @@ function ChatPage() {
   // WebSocket chat integration (replaces HTTP useChat)
   const [wsState, wsActions] = useWebSocketChat({
     model: selectedModel,
+    conversationId: effectiveConversationId,
     userId: user?.id,
     organizationId,
     agentId,

@@ -831,13 +831,16 @@ export class AIChatWebSocket extends DurableObject {
 
   private async handleChatMessage(session: ChatSession, message: any) {
     try {
-      // Load recent message history from SQLite
-      session.messages = this.loadMessagesFromDB(session.id)
-      
-      // Add user message to history and save to SQLite
+      // Use conversationId from message (allows switching conversations in same WebSocket session)
+      const conversationId = message.conversationId || session.id
+
+      // Load recent message history from SQLite using conversationId
+      session.messages = this.loadMessagesFromDB(conversationId)
+
+      // Add user message to history and save to SQLite with conversationId
       const userMessage = { role: 'user' as const, content: message.content }
       session.messages.push(userMessage)
-      this.saveMessageToDB(session.id, 'user', message.content)
+      this.saveMessageToDB(conversationId, 'user', message.content)
 
       // Send acknowledgment
       session.socket.send(JSON.stringify({
@@ -1089,7 +1092,8 @@ export class AIChatWebSocket extends DurableObject {
         }
       }
 
-      this.saveMessageToDB(session.id, 'assistant', fullContent, parts)
+      // Save assistant message to the correct conversation (using conversationId from earlier)
+      this.saveMessageToDB(conversationId, 'assistant', fullContent, parts)
       session.messages.push({ role: 'assistant', content: fullContent, parts })
 
       aiLogger.info('AI SDK streaming complete', {

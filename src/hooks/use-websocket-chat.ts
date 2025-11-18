@@ -25,6 +25,7 @@ interface WebSocketChatActions {
 
 interface UseWebSocketChatProps {
   model: string
+  conversationId?: string
   enableFunctionCalling?: boolean
   autoConnect?: boolean
   userId?: string
@@ -38,6 +39,7 @@ interface UseWebSocketChatProps {
 
 export function useWebSocketChat({
   model,
+  conversationId,
   enableFunctionCalling = false,
   autoConnect = true,
   userId,
@@ -291,18 +293,19 @@ export function useWebSocketChat({
       error: null
     }))
 
-    // Send to WebSocket with full context
+    // Send to WebSocket with full context including conversationId
     wsRef.current.send(JSON.stringify({
       type: 'chat',
       content,
       messageId: id,
+      conversationId,
       enableFunctionCalling,
       userId,
       organizationId,
       agentId,
       enableArtifacts
     }))
-  }, [enableFunctionCalling, userId, organizationId, agentId, enableArtifacts])
+  }, [enableFunctionCalling, userId, organizationId, agentId, enableArtifacts, conversationId])
 
   const changeModel = useCallback((newModel: string) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
