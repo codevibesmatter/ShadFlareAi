@@ -869,11 +869,15 @@ export class AIChatWebSocket extends DurableObject {
 
   private async handleStreamingChat(session: ChatSession, message: any) {
     try {
+      // Get conversationId for this message (allows multiple conversations in same WebSocket)
+      const conversationId = message.conversationId || session.id
+
       const streamKey = `${session.id}-${message.messageId}`
       this.activeStreams.set(streamKey, true)
 
       aiLogger.info('Starting AI SDK streaming', {
         sessionId: session.id,
+        conversationId,
         messageId: message.messageId,
         userId: message.userId,
         organizationId: message.organizationId,

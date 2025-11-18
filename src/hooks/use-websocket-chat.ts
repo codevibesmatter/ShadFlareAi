@@ -103,7 +103,10 @@ export function useWebSocketChat({
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data)
-          console.log('📨 WebSocket message:', data.type, data)
+          // Only log non-stream_chunk messages to reduce noise
+          if (data.type !== 'stream_chunk') {
+            console.log('📨 WebSocket message:', data.type, data)
+          }
 
           switch (data.type) {
             case 'connection':
