@@ -427,7 +427,8 @@ function ChatPage() {
                 <Message key={message.id} from={message.role}>
                   <MessageContent>
                     <MessageResponse>
-                      {message.parts
+                      {message.content ||
+                       message.parts
                         ?.filter(part => part.type === 'text')
                         .map((part: any) => part.text)
                         .join('') || ''}
