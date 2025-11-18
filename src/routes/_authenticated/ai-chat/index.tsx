@@ -1,10 +1,11 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useChat } from '@ai-sdk/react'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Bot, Loader2 } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import { useInvalidateConversations } from '@/hooks/use-conversations'
+import { useWebSocketChat } from '@/hooks/use-websocket-chat'
+import { useAuth } from '@/stores/auth-simple'
 import { getAgentIconSrc, getAgentEmoji } from '@/features/ai-chat/utils/get-agent-icon'
 import { ArtifactSidePanel } from '@/components/artifacts/artifact-side-panel'
 import { ArtifactPreviewCard } from '@/components/artifacts/artifact-preview-card'
@@ -68,6 +69,11 @@ function ChatPage() {
   const navigate = useNavigate()
   const [selectedModel, setSelectedModel] = useState('gpt-4o')
   const invalidateConversations = useInvalidateConversations()
+
+  // Get auth context for WebSocket
+  const { user } = useAuth()
+  // TODO: Get organization from user membership - for now hardcode
+  const organizationId = 'soloos-org-id-2025'
 
   // Fetch agent details if agentId is provided
   const { data: agentData } = useQuery({
@@ -173,205 +179,102 @@ function ChatPage() {
   // Track artifacts created during current streaming session (to update with messageId later)
   const pendingArtifactIdsRef = useRef<Set<string>>(new Set())
 
-  // Use AI SDK's useChat hook for message management (replaces manual stream consumption)
-  const chatHook = useChat({
-    id: effectiveConversationId,
-    streamProtocol: 'data',
-    api: '/api/v1/chat',
+  // WebSocket chat integration (replaces HTTP useChat)
+  const [wsState, wsActions] = useWebSocketChat({
+    model: selectedModel,
+    userId: user?.id,
+    organizationId,
+    agentId,
+    enableArtifacts: true,
+    autoConnect: true,
 
-    // Headers and credentials
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    credentials: 'include',
+    // Artifact event handlers
+    onArtifactMetadata: useCallback(({ artifactId, metadata }) => {
+      // Track this artifact ID for later messageId update
+      pendingArtifactIdsRef.current.add(artifactId)
 
-    // CRITICAL: Ensure all messages have valid content or parts for Zod validation
-    body: ({ messages }) => {
-      const cleanMessages = messages.map(msg => {
-        // If message has content string, use it
-        if (typeof msg.content === 'string' && msg.content.length > 0) {
-          return {
-            role: msg.role,
-            content: msg.content,
-          }
+      setArtifacts((prev) => {
+        const now = Date.now()
+
+        // Map backend 'kind' to frontend 'type'
+        let artifactType = metadata.kind || 'document'
+        if (artifactType === 'text') {
+          artifactType = 'markdown'  // Convert 'text' to 'markdown' for proper rendering
         }
 
-        // If message has parts array with items, use it
-        if (Array.isArray(msg.parts) && msg.parts.length > 0) {
-          return {
-            role: msg.role,
-            parts: msg.parts,
-          }
-        }
-
-        // Fallback: provide empty text content to satisfy validation
-        return {
-          role: msg.role,
+        const newArtifact: Artifact = {
+          id: artifactId,
+          title: metadata.title || 'Untitled',
+          type: artifactType,
           content: '',
+          language: metadata.language,
+          createdAt: now,
+          updatedAt: now,
+          metadata: {}, // messageId will be added later
         }
+        const newIndex = prev.length
+
+        // Auto-open panel when artifact is created
+        setIsPanelOpen(true)
+        setCurrentArtifactIndex(newIndex)
+
+        return [...prev, newArtifact]
       })
+    }, []),
 
-      return {
-        conversationId: effectiveConversationId,
-        messages: cleanMessages,
-        agentId: agentId || undefined,
-        model: selectedModel,
-      }
-    },
+    onArtifactDelta: useCallback(({ artifactId, delta }) => {
+      // Update artifact content (full content sent each time)
+      setArtifacts((prev) =>
+        prev.map((artifact) =>
+          artifact.id === artifactId
+            ? { ...artifact, content: delta.content || delta, updatedAt: Date.now() }
+            : artifact
+        )
+      )
+    }, []),
 
-    // Handle custom artifact data parts from backend
-    onToolCall: ({ toolCall }) => {
-      console.log('🔧 Tool call:', toolCall.toolName)
-    },
-
-    // Handle streaming data parts (artifacts)
-    onData(data: unknown) {
-      // Handle artifact metadata (create artifact and auto-open panel)
-      if (data && typeof data === 'object' && 'type' in data) {
-        const dataPart = data as any
-
-        if (dataPart.type === 'data-artifact-metadata') {
-          const { id, data: artifactData } = dataPart
-
-          // Track this artifact ID for later messageId update
-          pendingArtifactIdsRef.current.add(id)
-
-          setArtifacts((prev) => {
-            const now = Date.now()
-
+    onArtifactComplete: useCallback(({ artifactId, artifact: finalData }) => {
+      // Finalize artifact with complete data
+      setArtifacts((prev) =>
+        prev.map((artifact) => {
+          if (artifact.id === artifactId) {
             // Map backend 'kind' to frontend 'type'
-            let artifactType = artifactData.kind || 'document'
-            if (artifactType === 'text') {
-              artifactType = 'markdown'  // Convert 'text' to 'markdown' for proper rendering
+            let finalType = finalData.kind || artifact.type
+            if (finalType === 'text') {
+              finalType = 'markdown'
             }
 
-            const newArtifact: Artifact = {
-              id,
-              title: artifactData.title || 'Untitled',
-              type: artifactType,
-              content: '',
-              language: artifactData.language,
-              createdAt: now,
-              updatedAt: now,
-              metadata: {}, // messageId will be added in onFinish
+            return {
+              ...artifact,
+              title: finalData.title || artifact.title,
+              content: finalData.content || artifact.content,
+              type: finalType,
+              language: finalData.language || artifact.language,
+              updatedAt: Date.now(),
             }
-            const newIndex = prev.length
+          }
+          return artifact
+        })
+      )
 
-            // Auto-open panel when artifact is created
-            setIsPanelOpen(true)
-            setCurrentArtifactIndex(newIndex)
-
-            return [...prev, newArtifact]
-          })
-        }
-
-        // Handle artifact delta (full content sent each time, not incremental)
-        if (dataPart.type === 'data-artifact-delta') {
-          const { id, data: content } = dataPart
-
-          setArtifacts((prev) =>
-            prev.map((artifact) =>
-              artifact.id === id
-                ? { ...artifact, content, updatedAt: Date.now() }
-                : artifact
-            )
-          )
-        }
-
-        // Handle artifact complete
-        if (dataPart.type === 'data-artifact-complete') {
-          const { id, data: finalData } = dataPart
-
-          setArtifacts((prev) =>
-            prev.map((artifact) => {
-              if (artifact.id === id) {
-                // Map backend 'kind' to frontend 'type'
-                let finalType = finalData.kind || artifact.type
-                if (finalType === 'text') {
-                  finalType = 'markdown'
-                }
-
-                return {
-                  ...artifact,
-                  title: finalData.title || artifact.title,
-                  content: finalData.content || artifact.content,
-                  type: finalType,
-                  language: finalData.language || artifact.language,
-                  updatedAt: Date.now(),
-                }
-              }
-              return artifact
-            })
-          )
-        }
-      }
-    },
-
-    // Error handling
-    onError: (error) => {
-      console.error('❌ Chat error:', error)
-    },
-
-    // Success callback - refresh conversation list and update artifacts with messageId
-    onFinish: ({ message, messages, isAbort, isError }) => {
-      console.log('✅ Message complete:', message?.id)
+      // Invalidate conversations list when artifact is complete
       invalidateConversations()
-
-      // Update pending artifacts with the assistant message ID
-      if (message?.id && pendingArtifactIdsRef.current.size > 0) {
-        console.log('📝 Adding messageId to', pendingArtifactIdsRef.current.size, 'artifact(s)')
-        console.log('   Pending artifact IDs:', Array.from(pendingArtifactIdsRef.current))
-        console.log('   Message ID:', message.id)
-
-        setArtifacts((prev) => {
-          console.log('   Current artifacts:', prev.map(a => ({ id: a.id, hasMessageId: !!a.metadata.messageId })))
-
-          const updated = prev.map((artifact) => {
-            if (pendingArtifactIdsRef.current.has(artifact.id)) {
-              console.log('   ✅ Updating artifact:', artifact.id, 'with messageId:', message.id)
-              return {
-                ...artifact,
-                metadata: {
-                  ...artifact.metadata,
-                  messageId: message.id,
-                },
-              }
-            }
-            return artifact
-          })
-
-          console.log('   Updated artifacts:', updated.map(a => ({ id: a.id, messageId: a.metadata.messageId })))
-          return updated
-        })
-
-        // Clear pending artifacts
-        pendingArtifactIdsRef.current.clear()
-      } else if (pendingArtifactIdsRef.current.size > 0) {
-        console.warn('⚠️ Artifacts missing messageId - count:', pendingArtifactIdsRef.current.size)
-      }
-
-      // Update URL with conversationId if first message
-      // Navigate to dynamic route ($conversationId.tsx) for better persistence
-      if (!hasNavigatedRef.current && !urlConversationId) {
-        hasNavigatedRef.current = true
-        navigate({
-          to: '/ai-chat/$conversationId',
-          params: { conversationId: effectiveConversationId },
-          search: { agentId },
-          replace: true,
-        })
-      }
-    },
+    }, [invalidateConversations]),
   })
 
-  // Destructure hook with fallbacks
-  const {
-    messages = [],
-    sendMessage,
-    error,
-    setMessages,
-    status,
-  } = chatHook || {}
+  // Use WebSocket messages state
+  const [messages, setMessages] = useState(wsState.messages)
+  const isLoading = wsState.isLoading
+  const error = wsState.error ? { message: wsState.error } : null
+  const isConnected = wsState.isConnected
+
+  // Map WebSocket state to useChat-compatible status for UI components
+  const status = isLoading ? 'streaming' : isConnected ? 'awaiting_message' : 'idle'
+
+  // Sync WebSocket messages to local state
+  useEffect(() => {
+    setMessages(wsState.messages)
+  }, [wsState.messages])
 
   // Load messages from backend when conversation data is fetched
   useEffect(() => {
@@ -427,36 +330,40 @@ function ChatPage() {
     }
   }, [artifacts, effectiveConversationId])
 
-  // Simple message handler using useChat hook
+  // WebSocket message handler
   const handleSendMessage = useCallback(
     async (text: string) => {
       if (!text?.trim()) return
 
-      if (typeof sendMessage !== 'function') {
-        console.error('❌ sendMessage not initialized')
+      if (!isConnected) {
+        console.error('❌ WebSocket not connected')
         return
       }
 
       try {
-        // Pass dynamic values (agentId, model) via request-level options
-        await sendMessage(
-          {
-            role: 'user',
-            parts: [{ type: 'text', text }],
-          },
-          {
-            body: {
-              conversationId: effectiveConversationId,
-              model: selectedModel,
-              agentId: agentId, // Current agentId value
-            },
-          }
-        )
+        // Send via WebSocket (context already passed in hook initialization)
+        wsActions.sendMessage(text)
+
+        // Invalidate conversations list on first message
+        if (messages.length === 0) {
+          invalidateConversations()
+        }
+
+        // Update URL with conversationId if first message
+        if (!hasNavigatedRef.current && !urlConversationId) {
+          hasNavigatedRef.current = true
+          navigate({
+            to: '/ai-chat/$conversationId',
+            params: { conversationId: effectiveConversationId },
+            search: { agentId },
+            replace: true,
+          })
+        }
       } catch (err) {
         console.error('❌ Send failed:', err)
       }
     },
-    [sendMessage, selectedModel, agentId, effectiveConversationId]
+    [wsActions, isConnected, messages.length, invalidateConversations, hasNavigatedRef, urlConversationId, navigate, effectiveConversationId, agentId]
   )
 
   return (

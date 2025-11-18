@@ -31,6 +31,9 @@ interface UseWebSocketChatProps {
   organizationId?: string
   agentId?: string
   enableArtifacts?: boolean
+  onArtifactMetadata?: (data: { artifactId: string; metadata: any }) => void
+  onArtifactDelta?: (data: { artifactId: string; delta: any }) => void
+  onArtifactComplete?: (data: { artifactId: string; artifact: any }) => void
 }
 
 export function useWebSocketChat({
@@ -40,7 +43,10 @@ export function useWebSocketChat({
   userId,
   organizationId,
   agentId,
-  enableArtifacts = false
+  enableArtifacts = false,
+  onArtifactMetadata,
+  onArtifactDelta,
+  onArtifactComplete
 }: UseWebSocketChatProps): [WebSocketChatState, WebSocketChatActions] {
   const [state, setState] = useState<WebSocketChatState>({
     messages: [],
@@ -151,18 +157,36 @@ export function useWebSocketChat({
               break
 
             case 'artifact_metadata':
-              // Artifact creation started - handle in parent component
+              // Artifact creation started - call callback if provided
               console.log('🎨 Artifact metadata:', data)
+              if (onArtifactMetadata) {
+                onArtifactMetadata({
+                  artifactId: data.artifactId,
+                  metadata: data.data
+                })
+              }
               break
 
             case 'artifact_delta':
-              // Artifact content streaming - handle in parent component
-              console.log('📝 Artifact delta')
+              // Artifact content streaming - call callback if provided
+              console.log('📝 Artifact delta:', data.artifactId)
+              if (onArtifactDelta) {
+                onArtifactDelta({
+                  artifactId: data.artifactId,
+                  delta: data.data
+                })
+              }
               break
 
             case 'artifact_complete':
-              // Artifact generation complete - handle in parent component
+              // Artifact generation complete - call callback if provided
               console.log('✅ Artifact complete:', data)
+              if (onArtifactComplete) {
+                onArtifactComplete({
+                  artifactId: data.artifactId,
+                  artifact: data.data
+                })
+              }
               break
           }
         } catch (err) {
@@ -199,7 +223,7 @@ export function useWebSocketChat({
         error: 'Failed to establish WebSocket connection'
       }))
     }
-  }, [model])
+  }, [model, onArtifactMetadata, onArtifactDelta, onArtifactComplete])
 
   const disconnect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
