@@ -341,6 +341,15 @@ export function useWebSocketChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoConnect]) // Only depend on autoConnect to avoid disconnect/reconnect cycles
 
+  // Clear messages when conversationId changes to prevent messages from persisting across conversations
+  useEffect(() => {
+    setState(prev => ({
+      ...prev,
+      messages: [],
+      error: null
+    }))
+  }, [conversationId])
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
