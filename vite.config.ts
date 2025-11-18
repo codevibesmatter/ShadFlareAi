@@ -34,6 +34,11 @@ export default defineConfig(({ mode }) => ({
         target: 'http://localhost:8788',
         changeOrigin: true,
       },
+      '/ws': {
+        target: 'ws://localhost:8788',
+        ws: true,
+        changeOrigin: true,
+      },
     },
     watch: {
       ignored: ['**/.wrangler/**', '**/node_modules/**'],

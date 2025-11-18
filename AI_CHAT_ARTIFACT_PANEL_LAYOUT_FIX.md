@@ -158,3 +158,4 @@ With `min-h-0`, the scrollable area can be smaller than its content, enabling sc
 **Date**: 2025-11-17  
 **Impact**: Artifact panel and main chat now scroll independently, input always visible
 
+
