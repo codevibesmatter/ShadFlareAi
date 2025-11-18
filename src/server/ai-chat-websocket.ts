@@ -8,6 +8,8 @@ import { neon } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { eq, and, desc, asc } from 'drizzle-orm'
 import { memories } from '../../../database/schema/memories'
+import { agents } from '../../../database/schema/agents'
+import { knowledgeBases } from '../../../database/schema/knowledge-base'
 
 const wsLog = webSocketLog('src/server/ai-chat-websocket.ts')
 const aiLogger = aiLog('src/server/ai-chat-websocket.ts')
@@ -464,6 +466,118 @@ export class AIChatWebSocket extends DurableObject {
     } catch (error) {
       aiLogger.error('Failed to query memories', { error })
       return `Error querying memories: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+
+  // Helper method for performing RAG search via Cloudflare AI Search
+  private async performRAGSearch(agentId: string, userQuery: string, organizationId: string): Promise<string> {
+    try {
+      aiLogger.info('Performing RAG search', { agentId, organizationId })
+
+      // Check required environment bindings
+      if (!this.env.DATABASE_URL) {
+        aiLogger.error('DATABASE_URL not available')
+        return ''
+      }
+      if (!this.env.AI) {
+        aiLogger.warn('AI binding not available (RAG requires wrangler dev --remote)')
+        return ''
+      }
+
+      // Initialize database connection
+      const sqlClient = neon(this.env.DATABASE_URL)
+      const db = drizzle(sqlClient, { schema: { agents, knowledgeBases } })
+
+      // Get agent with knowledge base
+      const agent = await db.query.agents.findFirst({
+        where: and(
+          eq(agents.id, agentId),
+          eq(agents.organizationId, organizationId)
+        )
+      })
+
+      if (!agent || !agent.knowledgeBaseId) {
+        aiLogger.debug('Agent has no knowledge base assigned')
+        return ''
+      }
+
+      aiLogger.info('Agent has knowledge base', { knowledgeBaseId: agent.knowledgeBaseId })
+
+      // Get knowledge base metadata
+      const kb = await db.query.knowledgeBases.findFirst({
+        where: eq(knowledgeBases.id, agent.knowledgeBaseId)
+      })
+
+      if (!kb) {
+        aiLogger.warn('Knowledge base not found', { knowledgeBaseId: agent.knowledgeBaseId })
+        return ''
+      }
+
+      aiLogger.info('Searching AI Search', {
+        storeId: kb.aiSearchStoreId,
+        pathPrefix: kb.r2PathPrefix,
+        queryPreview: userQuery.substring(0, 100)
+      })
+
+      // Query AI Search using autorag
+      const result = await this.env.AI.autorag(kb.aiSearchStoreId).aiSearch({
+        query: userQuery,
+        max_num_results: 20, // Get more results to filter
+        rewrite_query: false,
+      })
+
+      // Filter and format results
+      if (!result?.data || result.data.length === 0) {
+        aiLogger.info('No results from AI Search')
+        return ''
+      }
+
+      aiLogger.info('AI Search results', { totalResults: result.data.length })
+
+      // CRITICAL: Filter results by folder path for multi-tenant isolation
+      const filteredResults = result.data.filter((item: any) => {
+        const itemPath = item.filename || item.file_id || ''
+        return itemPath.startsWith(kb.r2PathPrefix)
+      })
+
+      aiLogger.info('Filtered results', {
+        filtered: filteredResults.length,
+        total: result.data.length
+      })
+
+      if (filteredResults.length === 0) {
+        aiLogger.warn('No relevant context in KB folder after filtering')
+        return ''
+      }
+
+      // Format context from top 5 results
+      let knowledgeBaseContext = '\n\n═══ KNOWLEDGE BASE CONTEXT ═══\n'
+      knowledgeBaseContext += `\nRelevant information from knowledge base "${kb.name}":\n\n`
+
+      filteredResults.slice(0, 5).forEach((item: any) => {
+        let text = ''
+
+        if (Array.isArray(item.content)) {
+          // Content is array of objects with 'text' field
+          text = item.content.map((chunk: any) => chunk.text || chunk).join('\n')
+        } else if (typeof item.content === 'string') {
+          text = item.content
+        } else {
+          text = JSON.stringify(item.content)
+        }
+
+        knowledgeBaseContext += `${text}\n\n`
+      })
+
+      knowledgeBaseContext += '═══════════════════════════════\n'
+
+      aiLogger.info('RAG search complete', { contextLength: knowledgeBaseContext.length })
+      return knowledgeBaseContext
+
+    } catch (error) {
+      aiLogger.error('RAG search failed', { error })
+      // Don't block chat on RAG errors - return empty context
+      return ''
     }
   }
 
