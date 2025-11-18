@@ -958,8 +958,17 @@ export class AIChatWebSocket extends DurableObject {
       // Step 2: Define tools
       const tools: Record<string, any> = {}
 
-      // queryMemories tool
-      if (message.userId && message.organizationId) {
+      // Debug: Check what we received
+      aiLogger.info('Tool context check', {
+        hasUserId: !!message.userId,
+        hasOrgId: !!message.organizationId,
+        hasAgentId: !!message.agentId,
+        enableArtifacts: message.enableArtifacts
+      })
+
+      // queryMemories tool - only add if we have userId and organizationId
+      if (message.userId && message.organizationId && typeof message.userId === 'string' && typeof message.organizationId === 'string') {
+        aiLogger.info('Adding queryMemories tool')
         tools.queryMemories = tool({
           description: 'Search user memories for specific information about their business, goals, personal details, etc.',
           parameters: z.object({
@@ -969,6 +978,8 @@ export class AIChatWebSocket extends DurableObject {
             return await this.queryMemoriesHelper(query, message.userId, message.organizationId)
           },
         })
+      } else {
+        aiLogger.warn('Skipping queryMemories tool - missing userId or organizationId')
       }
 
       // createDocument tool (artifacts)
@@ -999,11 +1010,20 @@ export class AIChatWebSocket extends DurableObject {
         messageId: message.messageId
       }))
 
+      // Log what tools we're passing
+      const toolsToPass = Object.keys(tools).length > 0 ? tools : undefined
+      aiLogger.info('Calling streamText', {
+        model: session.model,
+        messageCount: session.messages.length,
+        hasTools: !!toolsToPass,
+        toolNames: toolsToPass ? Object.keys(toolsToPass) : []
+      })
+
       const result = await streamText({
         model: aiModel,
         messages: session.messages,
         system: systemMessage,
-        tools: Object.keys(tools).length > 0 ? tools : undefined,
+        tools: toolsToPass,
         maxSteps: 5, // Allow multi-step tool usage
       })
 
