@@ -1,5 +1,13 @@
 import { DurableObject } from 'cloudflare:workers'
 import { webSocketLog, aiLog } from '../lib/logger'
+import { streamText, tool, streamObject } from 'ai'
+import { getModel } from '@/lib/ai-providers'
+import { z } from 'zod'
+import { nanoid } from 'nanoid'
+import { neon } from '@neondatabase/serverless'
+import { drizzle } from 'drizzle-orm/neon-http'
+import { eq, and, desc, asc } from 'drizzle-orm'
+import { memories } from '../../../database/schema/memories'
 
 const wsLog = webSocketLog('src/server/ai-chat-websocket.ts')
 const aiLogger = aiLog('src/server/ai-chat-websocket.ts')
@@ -403,6 +411,60 @@ export class AIChatWebSocket extends DurableObject {
 
   private deleteArtifactFromDB(artifactId: string) {
     this.ctx.storage.sql.exec('DELETE FROM artifacts WHERE id = ?', artifactId)
+  }
+
+  // Helper method for querying user memories from Neon database
+  private async queryMemoriesHelper(query: string, userId: string, organizationId: string): Promise<string> {
+    try {
+      aiLogger.info('Querying memories', { query, userId, organizationId })
+
+      // Check if DATABASE_URL is available
+      if (!this.env.DATABASE_URL) {
+        aiLogger.error('DATABASE_URL not available in Durable Object environment')
+        return `Error: Database connection not configured`
+      }
+
+      // Initialize database connection
+      const sqlClient = neon(this.env.DATABASE_URL)
+      const db = drizzle(sqlClient, { schema: { memories } })
+
+      // Query all user memories
+      const userMemories = await db
+        .select()
+        .from(memories)
+        .where(
+          and(
+            eq(memories.userId, userId),
+            eq(memories.organizationId, organizationId)
+          )
+        )
+        .orderBy(asc(memories.category), desc(memories.createdAt))
+
+      // Filter memories by query (case-insensitive text matching on key and value)
+      const queryLower = query.toLowerCase()
+      const relevantMemories = userMemories.filter(mem => {
+        const keyMatch = mem.key.toLowerCase().includes(queryLower)
+        const valueMatch = mem.value.toLowerCase().includes(queryLower)
+        return keyMatch || valueMatch
+      })
+
+      // Format results
+      if (relevantMemories.length === 0) {
+        return `No memories found matching "${query}".`
+      }
+
+      let result = `Found ${relevantMemories.length} relevant memories:\n\n`
+      relevantMemories.forEach(mem => {
+        result += `- ${mem.key}: ${mem.value}\n`
+      })
+
+      aiLogger.info('Memory query completed', { matchCount: relevantMemories.length })
+      return result
+
+    } catch (error) {
+      aiLogger.error('Failed to query memories', { error })
+      return `Error querying memories: ${error instanceof Error ? error.message : String(error)}`
+    }
   }
 
   // Parse artifacts from content and save to database
