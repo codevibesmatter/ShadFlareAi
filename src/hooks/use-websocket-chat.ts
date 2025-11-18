@@ -61,6 +61,18 @@ export function useWebSocketChat({
   const reconnectAttemptsRef = useRef(0)
   const maxReconnectAttempts = 3
 
+  // Use refs for callbacks to avoid recreating connect function
+  const onArtifactMetadataRef = useRef(onArtifactMetadata)
+  const onArtifactDeltaRef = useRef(onArtifactDelta)
+  const onArtifactCompleteRef = useRef(onArtifactComplete)
+
+  // Update refs when callbacks change
+  useEffect(() => {
+    onArtifactMetadataRef.current = onArtifactMetadata
+    onArtifactDeltaRef.current = onArtifactDelta
+    onArtifactCompleteRef.current = onArtifactComplete
+  }, [onArtifactMetadata, onArtifactDelta, onArtifactComplete])
+
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return
 
@@ -159,8 +171,8 @@ export function useWebSocketChat({
             case 'artifact_metadata':
               // Artifact creation started - call callback if provided
               console.log('🎨 Artifact metadata:', data)
-              if (onArtifactMetadata) {
-                onArtifactMetadata({
+              if (onArtifactMetadataRef.current) {
+                onArtifactMetadataRef.current({
                   artifactId: data.artifactId,
                   metadata: data.data
                 })
@@ -170,8 +182,8 @@ export function useWebSocketChat({
             case 'artifact_delta':
               // Artifact content streaming - call callback if provided
               console.log('📝 Artifact delta:', data.artifactId)
-              if (onArtifactDelta) {
-                onArtifactDelta({
+              if (onArtifactDeltaRef.current) {
+                onArtifactDeltaRef.current({
                   artifactId: data.artifactId,
                   delta: data.data
                 })
@@ -181,8 +193,8 @@ export function useWebSocketChat({
             case 'artifact_complete':
               // Artifact generation complete - call callback if provided
               console.log('✅ Artifact complete:', data)
-              if (onArtifactComplete) {
-                onArtifactComplete({
+              if (onArtifactCompleteRef.current) {
+                onArtifactCompleteRef.current({
                   artifactId: data.artifactId,
                   artifact: data.data
                 })
@@ -223,7 +235,7 @@ export function useWebSocketChat({
         error: 'Failed to establish WebSocket connection'
       }))
     }
-  }, [model, onArtifactMetadata, onArtifactDelta, onArtifactComplete])
+  }, [model])
 
   const disconnect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
