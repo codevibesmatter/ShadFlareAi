@@ -956,9 +956,9 @@ export class AIChatWebSocket extends DurableObject {
       systemMessage = agentInstructions + knowledgeBaseContext + memoryContext
 
       // Step 2: Define tools
+      // TEMPORARY: Disable tools to test if basic chat works
       const tools: Record<string, any> = {}
 
-      // Debug: Check what we received
       aiLogger.info('Tool context check', {
         hasUserId: !!message.userId,
         hasOrgId: !!message.organizationId,
@@ -966,36 +966,37 @@ export class AIChatWebSocket extends DurableObject {
         enableArtifacts: message.enableArtifacts
       })
 
+      // DISABLED FOR TESTING
       // queryMemories tool - only add if we have userId and organizationId
-      if (message.userId && message.organizationId && typeof message.userId === 'string' && typeof message.organizationId === 'string') {
-        aiLogger.info('Adding queryMemories tool')
-        tools.queryMemories = tool({
-          description: 'Search user memories for specific information about their business, goals, personal details, etc.',
-          parameters: z.object({
-            query: z.string().describe('What information to search for in memories'),
-          }),
-          execute: async ({ query }) => {
-            return await this.queryMemoriesHelper(query, message.userId, message.organizationId)
-          },
-        })
-      } else {
-        aiLogger.warn('Skipping queryMemories tool - missing userId or organizationId')
-      }
+      // if (message.userId && message.organizationId && typeof message.userId === 'string' && typeof message.organizationId === 'string') {
+      //   aiLogger.info('Adding queryMemories tool')
+      //   tools.queryMemories = tool({
+      //     description: 'Search user memories for specific information about their business, goals, personal details, etc.',
+      //     parameters: z.object({
+      //       query: z.string().describe('What information to search for in memories'),
+      //     }),
+      //     execute: async ({ query }) => {
+      //       return await this.queryMemoriesHelper(query, message.userId, message.organizationId)
+      //     },
+      //     })
+      // } else {
+      //   aiLogger.warn('Skipping queryMemories tool - missing userId or organizationId')
+      // }
 
-      // createDocument tool (artifacts)
-      if (message.enableArtifacts) {
-        tools.createDocument = tool({
-          description: 'Create an interactive artifact that streams to the side panel.',
-          parameters: z.object({
-            title: z.string().describe('Descriptive title for the artifact'),
-            kind: z.enum(['document', 'code', 'html', 'react']).describe('Artifact type'),
-          }),
-          execute: async ({ title, kind }) => {
-            const result = await this.createDocumentArtifact(title, kind, session, message.messageId)
-            return `Created artifact: ${title}`
-          },
-        })
-      }
+      // // createDocument tool (artifacts)
+      // if (message.enableArtifacts) {
+      //   tools.createDocument = tool({
+      //     description: 'Create an interactive artifact that streams to the side panel.',
+      //     parameters: z.object({
+      //       title: z.string().describe('Descriptive title for the artifact'),
+      //       kind: z.enum(['document', 'code', 'html', 'react']).describe('Artifact type'),
+      //     }),
+      //     execute: async ({ title, kind }) => {
+      //       const result = await this.createDocumentArtifact(title, kind, session, message.messageId)
+      //       return `Created artifact: ${title}`
+      //     },
+      //   })
+      // }
 
       // Step 3: Get AI model
       const aiModel = getModel({
@@ -1016,15 +1017,17 @@ export class AIChatWebSocket extends DurableObject {
         model: session.model,
         messageCount: session.messages.length,
         hasTools: !!toolsToPass,
-        toolNames: toolsToPass ? Object.keys(toolsToPass) : []
+        toolNames: toolsToPass ? Object.keys(toolsToPass) : [],
+        systemMessageLength: systemMessage.length
       })
 
       const result = await streamText({
         model: aiModel,
         messages: session.messages,
         system: systemMessage,
-        tools: toolsToPass,
-        maxSteps: 5, // Allow multi-step tool usage
+        // TEMPORARY: Don't pass tools until we fix the schema issue
+        // tools: toolsToPass,
+        // maxSteps: 5, // Allow multi-step tool usage
       })
 
       // Step 5: Process stream
