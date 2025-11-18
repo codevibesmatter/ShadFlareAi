@@ -115,16 +115,12 @@ function ChatPage() {
   const [currentChatKey, setCurrentChatKey] = useState(newChatKey || 'initial')
   const [effectiveConversationId, setEffectiveConversationId] = useState(urlConversationId || conversationId)
 
-  // Track if we've navigated to this conversation URL yet
-  const hasNavigatedRef = useRef(false)
-
   // Sync URL conversationId to effectiveConversationId (when navigating to existing conversation)
   // Only depend on urlConversationId to prevent re-triggering when effectiveConversationId changes
   useEffect(() => {
     if (urlConversationId && urlConversationId !== effectiveConversationId) {
       console.log('🔄 URL conversationId changed, syncing:', urlConversationId)
       setEffectiveConversationId(urlConversationId)
-      hasNavigatedRef.current = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlConversationId]) // Only trigger on URL change, not effectiveConversationId
@@ -140,8 +136,6 @@ function ChatPage() {
 
       setEffectiveConversationId(newId)
       setCurrentChatKey(newChatKey)
-      // Reset navigation flag for new conversation
-      hasNavigatedRef.current = false
       // Clear artifacts and messages for new chat
       setArtifacts([])
       setMessages([])
@@ -349,21 +343,13 @@ function ChatPage() {
           invalidateConversations()
         }
 
-        // Update URL with conversationId if first message
-        if (!hasNavigatedRef.current && !urlConversationId) {
-          hasNavigatedRef.current = true
-          navigate({
-            to: '/ai-chat/$conversationId',
-            params: { conversationId: effectiveConversationId },
-            search: { agentId },
-            replace: true,
-          })
-        }
+        // No need to navigate - conversationId is already in search params from New Chat logic
+        // This prevents switching from WebSocket route to old HTTP route
       } catch (err) {
         console.error('❌ Send failed:', err)
       }
     },
-    [wsActions, isConnected, messages.length, invalidateConversations, hasNavigatedRef, urlConversationId, navigate, effectiveConversationId, agentId]
+    [wsActions, isConnected, messages.length, invalidateConversations]
   )
 
   return (
