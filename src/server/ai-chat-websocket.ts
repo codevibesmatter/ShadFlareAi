@@ -7,9 +7,9 @@ import { nanoid } from 'nanoid'
 import { neon } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { eq, and, desc, asc } from 'drizzle-orm'
-import { memories } from '../../../database/schema/memories'
-import { agents } from '../../../database/schema/agents'
-import { knowledgeBases } from '../../../database/schema/knowledge-base'
+import { memories } from '../../database/schema/memories'
+import { agents } from '../../database/schema/agents'
+import { knowledgeBases } from '../../database/schema/knowledge-base'
 
 const wsLog = webSocketLog('src/server/ai-chat-websocket.ts')
 const aiLogger = aiLog('src/server/ai-chat-websocket.ts')
