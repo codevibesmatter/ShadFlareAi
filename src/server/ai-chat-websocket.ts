@@ -10,6 +10,7 @@ import { eq, and, desc, asc } from 'drizzle-orm'
 import { memories } from '../../database/schema/memories'
 import { agents } from '../../database/schema/agents'
 import { knowledgeBases } from '../../database/schema/knowledge-base'
+import * as authSchema from '../../database/better-auth-schema'
 
 const wsLog = webSocketLog('src/server/ai-chat-websocket.ts')
 const aiLogger = aiLog('src/server/ai-chat-websocket.ts')
@@ -321,16 +322,89 @@ export class AIChatWebSocket extends DurableObject {
     })
   }
 
-  private saveMessageToDB(sessionId: string, role: string, content: string, parts?: MessagePart[]) {
+  private async saveMessageToDB(
+    sessionId: string, 
+    role: string, 
+    content: string, 
+    parts?: MessagePart[], 
+    organizationId?: string,
+    userId?: string
+  ) {
+    // 1. Save to SQLite (local state)
     const partsJson = parts ? JSON.stringify(parts) : null
-
     this.ctx.storage.sql.exec(
       'INSERT INTO chat_messages (session_id, role, content, parts) VALUES (?, ?, ?, ?)',
-      sessionId,
-      role,
-      content,
-      partsJson
+      sessionId, role, content, partsJson
     )
+
+    // 2. Save to Postgres (persistence)
+    if (organizationId && this.env.DATABASE_URL) {
+        try {
+            const sqlClient = neon(this.env.DATABASE_URL)
+            const db = drizzle(sqlClient, { schema: authSchema })
+            
+            // Map parts to toolCalls/toolResults
+            let toolCalls = null
+            let toolResults = null
+            
+            if (parts) {
+                const tc = parts.filter(p => p.type === 'tool-call').map(p => ({
+                    id: p.toolCallId!,
+                    name: p.toolName!,
+                    arguments: p.args as Record<string, unknown>
+                }))
+                if (tc.length > 0) toolCalls = tc
+                
+                const tr = parts.filter(p => p.type === 'tool-result').map(p => ({
+                    toolCallId: p.toolCallId!,
+                    result: p.result
+                }))
+                if (tr.length > 0) toolResults = tr
+            }
+
+            await db.insert(authSchema.message).values({
+                id: nanoid(),
+                conversationId: sessionId,
+                organizationId,
+                role: role as any,
+                content,
+                toolCalls,
+                toolResults,
+                createdAt: new Date()
+            })
+        } catch (error) {
+            aiLogger.error('Failed to save message to Postgres', { error })
+        }
+    }
+  }
+
+  private async ensureConversationExists(conversationId: string, organizationId: string, userId: string, model: string) {
+      try {
+          const sqlClient = neon(this.env.DATABASE_URL)
+          const db = drizzle(sqlClient, { schema: authSchema })
+          
+          const existing = await db.query.conversation.findFirst({
+              where: and(
+                  eq(authSchema.conversation.id, conversationId),
+                  eq(authSchema.conversation.organizationId, organizationId)
+              )
+          })
+          
+          if (!existing) {
+              await db.insert(authSchema.conversation).values({
+                  id: conversationId,
+                  organizationId,
+                  userId,
+                  title: 'New Chat', 
+                  model,
+                  createdAt: new Date(),
+                  updatedAt: new Date()
+              })
+              aiLogger.info('Created new conversation in Postgres', { conversationId })
+          }
+      } catch (error) {
+          aiLogger.error('Failed to ensure conversation exists', { error })
+      }
   }
 
   // Artifact persistence methods
@@ -840,7 +914,13 @@ export class AIChatWebSocket extends DurableObject {
       // Add user message to history and save to SQLite with conversationId
       const userMessage = { role: 'user' as const, content: message.content }
       session.messages.push(userMessage)
-      this.saveMessageToDB(conversationId, 'user', message.content)
+      
+      // Ensure conversation exists in Postgres
+      if (message.organizationId && message.userId && this.env.DATABASE_URL) {
+          await this.ensureConversationExists(conversationId, message.organizationId, message.userId, session.model)
+      }
+
+      await this.saveMessageToDB(conversationId, 'user', message.content, undefined, message.organizationId, message.userId)
 
       // Send acknowledgment
       session.socket.send(JSON.stringify({
@@ -1040,20 +1120,24 @@ export class AIChatWebSocket extends DurableObject {
 
         // Stream text to client and capture tool calls
         for await (const part of result.fullStream) {
-            if (!this.activeStreams.get(streamKey)) break
-            
-            if (part.type === 'text-delta') {
-                const text = part.textDelta || ''
-                fullContent += text
-                session.socket.send(JSON.stringify({
-                    type: 'stream_chunk',
-                    messageId: message.messageId,
-                    content: text,
-                    done: false
-                }))
-            } else if (part.type === 'tool-call') {
-                currentToolCalls.push(part)
-                aiLogger.info('Tool call detected', { toolName: part.toolName })
+            try {
+                if (!this.activeStreams.get(streamKey)) break
+                
+                if (part.type === 'text-delta') {
+                    const text = part.textDelta || ''
+                    fullContent += text
+                    session.socket.send(JSON.stringify({
+                        type: 'stream_chunk',
+                        messageId: message.messageId,
+                        content: text,
+                        done: false
+                    }))
+                } else if (part.type === 'tool-call') {
+                    currentToolCalls.push(part)
+                    aiLogger.info('Tool call detected', { toolName: part.toolName })
+                }
+            } catch (innerError) {
+                aiLogger.error('Error processing stream part', { error: innerError, part })
             }
         }
 
@@ -1075,7 +1159,7 @@ export class AIChatWebSocket extends DurableObject {
                 })
             })
 
-            this.saveMessageToDB(conversationId, 'assistant', fullContent, assistantMessageParts)
+            await this.saveMessageToDB(conversationId, 'assistant', fullContent, assistantMessageParts, message.organizationId, message.userId)
             session.messages.push({ role: 'assistant', content: fullContent, parts: assistantMessageParts })
 
             // 2. Execute Tools
@@ -1106,7 +1190,7 @@ export class AIChatWebSocket extends DurableObject {
             }
 
             // 3. Add tool results to history
-            this.saveMessageToDB(conversationId, 'tool', JSON.stringify(toolResults), toolResults)
+            await this.saveMessageToDB(conversationId, 'tool', JSON.stringify(toolResults), toolResults, message.organizationId, message.userId)
             session.messages.push({
                 role: 'tool',
                 content: JSON.stringify(toolResults),
@@ -1128,7 +1212,7 @@ export class AIChatWebSocket extends DurableObject {
 
             // Save final message
             const parts: MessagePart[] = [{ type: 'text', text: fullContent }]
-            this.saveMessageToDB(conversationId, 'assistant', fullContent, parts)
+            await this.saveMessageToDB(conversationId, 'assistant', fullContent, parts, message.organizationId, message.userId)
             session.messages.push({ role: 'assistant', content: fullContent, parts })
             
             return // Exit loop
@@ -1157,864 +1241,6 @@ export class AIChatWebSocket extends DurableObject {
   }
 
   private async handleStreamingChat(session: ChatSession, message: any) {
-    try {
-      // Get conversationId for this message (allows multiple conversations in same WebSocket)
-      const conversationId = message.conversationId || session.id
-
-      const streamKey = `${session.id}-${message.messageId}`
-      this.activeStreams.set(streamKey, true)
-
-      aiLogger.info('Starting AI SDK streaming', {
-        sessionId: session.id,
-        conversationId,
-        messageId: message.messageId,
-        userId: message.userId,
-        organizationId: message.organizationId,
-        agentId: message.agentId
-      })
-
-      // Step 1: Load context (memories + RAG)
-      let systemMessage = ''
-      let agentInstructions = ''
-
-      // Load agent instructions if agentId provided
-      if (message.agentId && message.organizationId) {
-        const sqlClient = neon(this.env.DATABASE_URL)
-        const db = drizzle(sqlClient, { schema: { agents } })
-
-        const agent = await db.query.agents.findFirst({
-          where: and(
-            eq(agents.id, message.agentId),
-            eq(agents.organizationId, message.organizationId)
-          )
-        })
-
-        if (agent) {
-          agentInstructions = agent.instructions || ''
-          aiLogger.info('Loaded agent instructions', { agentId: message.agentId })
-        }
-      }
-
-      // Load RAG context if agent has KB
-      let knowledgeBaseContext = ''
-      if (message.agentId && message.organizationId && message.content) {
-        knowledgeBaseContext = await this.performRAGSearch(
-          message.agentId,
-          message.content,
-          message.organizationId
-        )
-      }
-
-      // Load user memories
-      let memoryContext = ''
-      if (message.userId && message.organizationId) {
-        const sqlClient = neon(this.env.DATABASE_URL)
-        const db = drizzle(sqlClient, { schema: { memories } })
-
-        const userMemories = await db
-          .select()
-          .from(memories)
-          .where(
-            and(
-              eq(memories.userId, message.userId),
-              eq(memories.organizationId, message.organizationId)
-            )
-          )
-          .orderBy(asc(memories.category), desc(memories.createdAt))
-
-        if (userMemories.length > 0) {
-          const categories = {
-            business_info: 'Business Information',
-            target_audience: 'Target Audience',
-            offers: 'Offers & Services',
-            current_projects: 'Current Projects',
-            challenges: 'Challenges & Pain Points',
-            goals: 'Goals & Objectives',
-            personal_info: 'Personal Context',
-          }
-
-          let formatted = '\n\n═══ USER BUSINESS CONTEXT ═══\n'
-          for (const [categoryKey, categoryLabel] of Object.entries(categories)) {
-            const categoryMemories = userMemories.filter((m: any) => m.category === categoryKey)
-            if (categoryMemories.length > 0) {
-              formatted += `\n${categoryLabel}:\n`
-              categoryMemories.forEach((mem: any) => {
-                formatted += `  • ${mem.key}: ${mem.value}\n`
-              })
-            }
-          }
-          formatted += '\n═══════════════════════════════'
-          memoryContext = formatted
-        }
-      }
-
-      // Build system message
-      systemMessage = agentInstructions + knowledgeBaseContext + memoryContext
-
-      // Step 2: Define tools
-      const tools: Record<string, any> = {}
-
-      aiLogger.info('Tool context check', {
-        hasUserId: !!message.userId,
-        hasOrgId: !!message.organizationId,
-        hasAgentId: !!message.agentId,
-        enableArtifacts: message.enableArtifacts
-      })
-
-      // queryMemories tool - only add if we have userId and organizationId
-      if (message.userId && message.organizationId && typeof message.userId === 'string' && typeof message.organizationId === 'string') {
-        aiLogger.info('Adding queryMemories tool')
-        tools.queryMemories = tool({
-          description: 'Search user memories for specific information about their business, goals, personal details, etc.',
-          inputSchema: z.object({
-            query: z.string().describe('What information to search for in memories'),
-          }),
-          execute: async ({ query }) => {
-            return await this.queryMemoriesHelper(query, message.userId, message.organizationId)
-          },
-        })
-      } else {
-        aiLogger.warn('Skipping queryMemories tool - missing userId or organizationId')
-      }
-
-      // createDocument tool (artifacts)
-      if (message.enableArtifacts) {
-        tools.createDocument = tool({
-          description: 'Create an interactive artifact that streams to the side panel.',
-          inputSchema: z.object({
-            title: z.string().describe('Descriptive title for the artifact'),
-            kind: z.enum(['document', 'code', 'html', 'react']).describe('Artifact type'),
-          }),
-          execute: async ({ title, kind }) => {
-            const result = await this.createDocumentArtifact(title, kind, session, message.messageId)
-            return `Created artifact: ${title}`
-          },
-        })
-      }
-
-      // Step 3: Get AI model
-      const aiModel = getModel({
-        ANTHROPIC_API_KEY: this.env.ANTHROPIC_API_KEY,
-        OPENAI_API_KEY: this.env.OPENAI_API_KEY,
-        XAI_API_KEY: this.env.XAI_API_KEY,
-      }, session.model)
-
-      // Step 4: Stream with AI SDK
-      session.socket.send(JSON.stringify({
-        type: 'stream_start',
-        messageId: message.messageId
-      }))
-
-      // Log what tools we're passing
-      const toolsToPass = Object.keys(tools).length > 0 ? tools : undefined
-      aiLogger.info('Calling streamText', {
-        model: session.model,
-        messageCount: session.messages.length,
-        hasTools: !!toolsToPass,
-        toolNames: toolsToPass ? Object.keys(toolsToPass) : [],
-        systemMessageLength: systemMessage.length
-      })
-
-      const result = await streamText({
-        model: aiModel,
-        messages: session.messages,
-        system: systemMessage,
-        tools: toolsToPass,
-        maxSteps: 5, // Allow multi-step tool usage
-      })
-
-      // Step 5: Process stream
-      let fullContent = ''
-      const toolCalls: any[] = []
-      const toolResults: any[] = []
-
-      for await (const chunk of result.textStream) {
-        if (!this.activeStreams.get(streamKey)) {
-          aiLogger.info('Stream cancelled', { streamKey })
-          break
-        }
-
-        fullContent += chunk
-        session.socket.send(JSON.stringify({
-          type: 'stream_chunk',
-          messageId: message.messageId,
-          content: chunk,
-          done: false
-        }))
-      }
-
-      // Send completion
-      if (this.activeStreams.get(streamKey)) {
-        session.socket.send(JSON.stringify({
-          type: 'stream_chunk',
-          messageId: message.messageId,
-          content: '',
-          done: true
-        }))
-      }
-
-      // Step 6: Save assistant message with parts
-      const response = await result.response
-      const parts: MessagePart[] = []
-
-      // Add text parts
-      if (fullContent) {
-        parts.push({ type: 'text', text: fullContent })
-      }
-
-      // Add tool call parts
-      if (response.toolCalls) {
-        for (const toolCall of response.toolCalls) {
-          parts.push({
-            type: 'tool-call',
-            toolCallId: toolCall.toolCallId,
-            toolName: toolCall.toolName,
-            args: toolCall.args
-          })
-        }
-      }
-
-      // Add tool result parts
-      if (response.toolResults) {
-        for (const toolResult of response.toolResults) {
-          parts.push({
-            type: 'tool-result',
-            toolCallId: toolResult.toolCallId,
-            result: toolResult.result
-          })
-        }
-      }
-
-      // Save assistant message to the correct conversation (using conversationId from earlier)
-      this.saveMessageToDB(conversationId, 'assistant', fullContent, parts)
-      session.messages.push({ role: 'assistant', content: fullContent, parts })
-
-      aiLogger.info('AI SDK streaming complete', {
-        contentLength: fullContent.length,
-        toolCallsCount: response.toolCalls?.length || 0
-      })
-
-    } catch (error) {
-      aiLogger.error('AI SDK streaming error', { error })
-      session.socket.send(JSON.stringify({
-        type: 'stream_error',
-        messageId: message.messageId,
-        error: error instanceof Error ? error.message : String(error)
-      }))
-    } finally {
-      const streamKey = `${session.id}-${message.messageId}`
-      this.activeStreams.delete(streamKey)
-    }
-  }
-
-  private async handleFunctionCallingChat(session: ChatSession, message: any) {
-    // Function calling implementation
-    session.socket.send(JSON.stringify({
-      type: 'function_calling_start',
-      messageId: message.messageId
-    }))
-
-    try {
-      // Use existing function calling logic but send results via WebSocket
-      const result = await this.processFunctionCalling(session, message)
-      
-      session.socket.send(JSON.stringify({
-        type: 'function_calling_complete',
-        messageId: message.messageId,
-        content: result
-      }))
-
-      // Save assistant message to SQLite
-      if (result.trim().length > 0) {
-        this.saveMessageToDB(session.id, 'assistant', result)
-        session.messages.push({ role: 'assistant', content: result })
-        
-        // Parse and save artifacts if any are created
-        await this.parseAndSaveArtifacts(session.id, message.messageId, result)
-      }
-      
-      // Update WebSocket attachment with minimal session info
-      session.socket.serializeAttachment({
-        id: session.id,
-        model: session.model
-      })
-
-    } catch (error) {
-      session.socket.send(JSON.stringify({
-        type: 'function_calling_error',
-        messageId: message.messageId,
-        error: error instanceof Error ? error.message : String(error)
-      }))
-    }
-  }
-
-  private async streamGeminiResponse(session: ChatSession, message: any, streamKey: string) {
-    try {
-      aiLogger.info('Starting Gemini streaming', { messageId: message.messageId })
-
-      // Get environment from Durable Object context - access via this.env
-      const env = this.env as any
-      
-      if (!env.GOOGLE_API_KEY) {
-        throw new Error('Google API key not configured')
-      }
-
-      // Use AI Gateway URL if configured, otherwise direct Google API
-      const baseUrl = env.AI_GATEWAY_URL || 'https://generativelanguage.googleapis.com'
-      const apiUrl = `${baseUrl}/v1beta/models/gemini-2.5-flash-lite:streamGenerateContent?key=${env.GOOGLE_API_KEY}`
-
-      // Convert messages to Gemini format
-      const geminiMessages = session.messages.map(msg => ({
-        role: msg.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: msg.content }]
-      }))
-
-      aiLogger.debug('Making Gemini API request', { apiUrl })
-      
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contents: geminiMessages,
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 800,
-          }
-        })
-      })
-
-      if (!response.ok) {
-        const errorText = await response.text()
-        aiLogger.error('Gemini API error', { error: errorText })
-        throw new Error(`Gemini API error: ${errorText}`)
-      }
-
-      aiLogger.debug('Reading Gemini streaming response')
-
-      const reader = response.body?.getReader()
-      if (!reader) throw new Error('No response body')
-
-      let fullContent = ''
-      
-      try {
-        while (true) {
-          // Check if stream has been cancelled
-          if (!this.activeStreams.get(streamKey)) {
-            aiLogger.info('Gemini stream cancelled, breaking out of loop', { streamKey })
-            break
-          }
-          
-          const { done, value } = await reader.read()
-          if (done) break
-
-          const text = new TextDecoder().decode(value)
-          const lines = text.split('\n')
-
-          for (const line of lines) {
-            // Check cancellation before processing each line
-            if (!this.activeStreams.get(streamKey)) {
-              aiLogger.info('Gemini stream cancelled during line processing', { streamKey })
-              break
-            }
-            
-            if (line.startsWith('data: ') && line !== 'data: [DONE]') {
-              try {
-                const data = JSON.parse(line.slice(6))
-                const content = data.candidates?.[0]?.content?.parts?.[0]?.text
-                
-                if (content) {
-                  aiLogger.debug('Gemini chunk', { preview: content.substring(0, 50) + '...' })
-                  fullContent += content
-                  
-                  session.socket.send(JSON.stringify({
-                    type: 'stream_chunk',
-                    messageId: message.messageId,
-                    content: content,
-                    done: false
-                  }))
-                }
-              } catch (e) {
-                aiLogger.warn('Failed to parse Gemini chunk', e)
-              }
-            }
-          }
-        }
-      } finally {
-        reader.releaseLock()
-      }
-
-      // Send completion signal only if stream wasn't cancelled
-      if (this.activeStreams.get(streamKey)) {
-        session.socket.send(JSON.stringify({
-          type: 'stream_chunk',
-          messageId: message.messageId,
-          content: '',
-          done: true
-        }))
-      } else {
-        aiLogger.info('Gemini stream was cancelled, not sending completion signal', { streamKey })
-      }
-
-      // Save assistant message to SQLite
-      if (fullContent.trim().length > 0) {
-        this.saveMessageToDB(session.id, 'assistant', fullContent)
-        session.messages.push({ role: 'assistant', content: fullContent })
-        
-        // Parse and save artifacts if any are created
-        await this.parseAndSaveArtifacts(session.id, message.messageId, fullContent)
-      }
-      
-      // Update WebSocket attachment with minimal session info
-      session.socket.serializeAttachment({
-        id: session.id,
-        model: session.model
-      })
-      
-      aiLogger.info('Gemini streaming completed')
-
-    } catch (error) {
-      aiLogger.error('Gemini streaming error', error)
-      session.socket.send(JSON.stringify({
-        type: 'stream_error',
-        messageId: message.messageId,
-        error: error instanceof Error ? error.message : String(error)
-      }))
-    }
-  }
-
-  private async streamWorkersAIResponse(session: ChatSession, message: any, streamKey: string) {
-    try {
-      aiLogger.info('Starting Workers AI streaming', { messageId: message.messageId })
-
-      // Get environment from Durable Object context - access via this.env
-      const env = this.env as any
-      
-      if (!env.AI) {
-        throw new Error('AI binding not available')
-      }
-
-      // Map model names to Cloudflare AI model IDs
-      const modelMap = {
-        'llama-3-8b': '@cf/meta/llama-3-8b-instruct',
-        'mistral-7b': '@cf/mistral/mistral-7b-instruct-v0.1',
-        'qwen-1.5': '@cf/qwen/qwen1.5-14b-chat-awq',
-        'codellama': '@cf/meta/code-llama-7b-instruct-awq',
-        'hermes-2-pro': '@hf/nousresearch/hermes-2-pro-mistral-7b',
-      }
-
-      const modelId = modelMap[session.model as keyof typeof modelMap] || modelMap['llama-3-8b']
-      aiLogger.info('Using Workers AI model', { model: modelId })
-
-      // Convert message history to Workers AI format
-      const messages = session.messages.map(msg => ({
-        role: msg.role,
-        content: msg.content
-      }))
-
-      aiLogger.debug('Making Workers AI request')
-      
-      // Call Workers AI with streaming
-      const response = await env.AI.run(modelId, {
-        messages: messages,
-        max_tokens: 4000, // Much larger for complete responses
-        temperature: 0.7,
-        stream: true
-      })
-
-      aiLogger.debug('Processing Workers AI streaming response')
-
-      if (response && typeof response[Symbol.asyncIterator] === 'function') {
-        // Handle async iterator streaming response
-        let fullContent = ''
-        let buffer = ''
-        let contentBuffer = ''
-        const CHUNK_SIZE = 100 // Optimal chunk size for better streaming UX (50-100 chars)
-        let lastSentTime = Date.now()
-        const MIN_DELAY = 150 // Minimum delay between chunks (ms)
-        
-        const sendChunk = (content: string, isDone: boolean = false) => {
-          // Check if stream has been cancelled
-          if (!this.activeStreams.get(streamKey)) {
-            aiLogger.info('Stream cancelled, stopping chunk sending', { streamKey })
-            return false // Signal to stop processing
-          }
-          
-          if (content.length > 0 || isDone) {
-            session.socket.send(JSON.stringify({
-              type: 'stream_chunk',
-              messageId: message.messageId,
-              content: content,
-              done: isDone
-            }))
-          }
-          return true // Continue processing
-        }
-        
-        for await (const chunk of response) {
-          // Check if stream has been cancelled before processing each chunk
-          if (!this.activeStreams.get(streamKey)) {
-            aiLogger.info('Stream cancelled, breaking out of loop', { streamKey })
-            break
-          }
-          
-          // Handle Uint8Array chunks (decode to string)
-          if (chunk instanceof Uint8Array) {
-            const chunkText = new TextDecoder().decode(chunk)
-            buffer += chunkText
-            
-            // Process complete lines from buffer
-            const lines = buffer.split('\n')
-            // Keep the last incomplete line in buffer
-            buffer = lines.pop() || ''
-            
-            for (const line of lines) {
-              if (line.trim().startsWith('data: ')) {
-                try {
-                  const jsonData = JSON.parse(line.trim().substring(6))
-                  const content = jsonData.response
-                  
-                  if (content && typeof content === 'string' && content.length > 0) {
-                    fullContent += content
-                    contentBuffer += content
-                    
-                    // Send chunk when buffer reaches optimal size or after minimum delay
-                    const now = Date.now()
-                    if (contentBuffer.length >= CHUNK_SIZE || (now - lastSentTime) >= MIN_DELAY) {
-                      if (!sendChunk(contentBuffer)) {
-                        // Stream was cancelled
-                        return
-                      }
-                      contentBuffer = ''
-                      lastSentTime = now
-                    }
-                  }
-                } catch (e) {
-                  // Ignore parse errors for incomplete lines
-                  if (line.trim() !== 'data: [DONE]') {
-                    aiLogger.warn('Failed to parse line', { preview: line.substring(0, 100) })
-                  }
-                }
-              }
-            }
-          } else if (chunk && typeof chunk === 'object') {
-            const content = chunk.response || chunk.content || (chunk.choices?.[0]?.delta?.content)
-            
-            if (content && typeof content === 'string') {
-              fullContent += content
-              contentBuffer += content
-              
-              // Send chunk when buffer reaches optimal size
-              const now = Date.now()
-              if (contentBuffer.length >= CHUNK_SIZE || (now - lastSentTime) >= MIN_DELAY) {
-                if (!sendChunk(contentBuffer)) {
-                  // Stream was cancelled
-                  return
-                }
-                contentBuffer = ''
-                lastSentTime = now
-              }
-            }
-          }
-        }
-        
-        // Send any remaining content in buffer if stream wasn't cancelled
-        if (contentBuffer.length > 0 && this.activeStreams.get(streamKey)) {
-          sendChunk(contentBuffer)
-        }
-
-        // Send completion signal with proper timing only if stream wasn't cancelled
-        if (this.activeStreams.get(streamKey)) {
-          setTimeout(() => {
-            session.socket.send(JSON.stringify({
-              type: 'stream_chunk',
-              messageId: message.messageId,
-              content: '',
-              done: true
-            }))
-          }, 50) // Small delay to ensure all chunks are processed
-        } else {
-          // Stream was cancelled, send stop confirmation
-          aiLogger.info('Stream was cancelled, sending final stop signal', { streamKey })
-        }
-
-        // Save assistant message to SQLite
-        if (fullContent.trim().length > 0) {
-          this.saveMessageToDB(session.id, 'assistant', fullContent)
-          session.messages.push({ role: 'assistant', content: fullContent })
-          
-          // Parse and save artifacts if any are created
-          await this.parseAndSaveArtifacts(session.id, message.messageId, fullContent)
-        }
-        
-        // Update WebSocket attachment with minimal session info (no messages)
-        session.socket.serializeAttachment({
-          id: session.id,
-          model: session.model
-        })
-        
-        aiLogger.info('Workers AI streaming completed')
-
-      } else if (response && typeof response === 'object' && response.response) {
-        // Handle non-streaming response
-        const content = response.response
-        aiLogger.debug('Workers AI non-streaming response', { preview: content.substring(0, 50) + '...' })
-        
-        session.socket.send(JSON.stringify({
-          type: 'stream_chunk',
-          messageId: message.messageId,
-          content: content,
-          done: true
-        }))
-
-        // Save assistant message to SQLite
-        if (content.trim().length > 0) {
-          this.saveMessageToDB(session.id, 'assistant', content)
-          session.messages.push({ role: 'assistant', content: content })
-          
-          // Parse and save artifacts if any are created
-          await this.parseAndSaveArtifacts(session.id, message.messageId, content)
-        }
-        
-        // Update WebSocket attachment with minimal session info
-        session.socket.serializeAttachment({
-          id: session.id,
-          model: session.model
-        })
-        
-        aiLogger.info('Workers AI response completed')
-
-      } else {
-        throw new Error('Unexpected response format from Workers AI')
-      }
-
-    } catch (error) {
-      aiLogger.error('Workers AI streaming error', error)
-      session.socket.send(JSON.stringify({
-        type: 'stream_error',
-        messageId: message.messageId,
-        error: error instanceof Error ? error.message : String(error)
-      }))
-    }
-  }
-
-  private async processFunctionCalling(session: ChatSession, message: any): Promise<string> {
-    try {
-      aiLogger.info('Starting function calling', { messageId: message.messageId })
-
-      // Get environment from Durable Object context - access via this.env
-      const env = this.env as any
-      
-      if (session.model === 'gemini-2.5-flash-lite') {
-        return await this.processGeminiFunctionCalling(session, message, env)
-      } else {
-        return await this.processWorkersFunctionCalling(session, message, env)
-      }
-
-    } catch (error) {
-      aiLogger.error('Function calling error', error)
-      throw error
-    }
-  }
-
-  private async processGeminiFunctionCalling(session: ChatSession, message: any, env: any): Promise<string> {
-    if (!env.GOOGLE_API_KEY) {
-      throw new Error('Google API key not configured')
-    }
-
-    // Use AI Gateway URL if configured, otherwise direct Google API
-    const baseUrl = env.AI_GATEWAY_URL || 'https://generativelanguage.googleapis.com'
-    const apiUrl = `${baseUrl}/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${env.GOOGLE_API_KEY}`
-    
-    // Define tools in Gemini format
-    const geminiTools = [{
-      function_declarations: [
-        {
-          name: "calculate",
-          description: "Performs basic mathematical calculations",
-          parameters: {
-            type: "object",
-            properties: {
-              expression: {
-                type: "string",
-                description: "The mathematical expression to evaluate"
-              }
-            },
-            required: ["expression"]
-          }
-        },
-        {
-          name: "getCurrentTime",
-          description: "Gets the current date and time",
-          parameters: {
-            type: "object",
-            properties: {
-              timezone: {
-                type: "string",
-                description: "Timezone (default: UTC)"
-              }
-            }
-          }
-        }
-      ]
-    }]
-    
-    // Convert messages to Gemini format
-    const geminiMessages = session.messages.map(msg => ({
-      role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: msg.content }]
-    }))
-    
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: geminiMessages,
-        tools: geminiTools,
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 500,
-        }
-      })
-    })
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Gemini API error: ${errorText}`)
-    }
-
-    const data = await response.json()
-    const candidate = data.candidates?.[0]
-    
-    if (!candidate) {
-      throw new Error('No response candidate from Gemini')
-    }
-    
-    let finalResponse = ''
-    
-    if (candidate.content?.parts) {
-      for (const part of candidate.content.parts) {
-        if (part.functionCall) {
-          const functionResult = await this.executeFunctionCall(part.functionCall.name, part.functionCall.args || {})
-          finalResponse += functionResult + '\n\n'
-        } else if (part.text) {
-          finalResponse += part.text
-        }
-      }
-    }
-    
-    return finalResponse.trim() || 'Function executed successfully'
-  }
-
-  private async processWorkersFunctionCalling(session: ChatSession, message: any, env: any): Promise<string> {
-    if (!env.AI) {
-      throw new Error('AI binding not available')
-    }
-
-    const tools = [
-      {
-        name: "calculate",
-        description: "Performs basic mathematical calculations",
-        parameters: {
-          type: "object",
-          properties: {
-            expression: { type: "string", description: "Mathematical expression to evaluate" }
-          },
-          required: ["expression"]
-        }
-      },
-      {
-        name: "getCurrentTime",
-        description: "Gets the current date and time",
-        parameters: {
-          type: "object",
-          properties: {
-            timezone: { type: "string", description: "Timezone (default: UTC)" }
-          }
-        }
-      }
-    ]
-    
-    const response = await env.AI.run('@hf/nousresearch/hermes-2-pro-mistral-7b', {
-      messages: session.messages,
-      tools: tools,
-      max_tokens: 500,
-      temperature: 0.7
-    })
-    
-    let finalResponse = response.response || ''
-    
-    if (response.tool_calls && response.tool_calls.length > 0) {
-      for (const toolCall of response.tool_calls) {
-        const toolResult = await this.executeFunctionCall(toolCall.name, toolCall.arguments)
-        finalResponse += '\n\n' + toolResult
-      }
-    }
-    
-    return finalResponse.trim() || 'Function executed successfully'
-  }
-
-  private async executeFunctionCall(functionName: string, args: any): Promise<string> {
-    aiLogger.info('Executing function', { functionName, args })
-    
-    switch (functionName) {
-      case 'calculate':
-        try {
-          const expression = args.expression
-          if (!/^[\d\s+\-*/.()]+$/.test(expression)) {
-            return 'Error: Invalid expression. Only numbers and basic operators are allowed.'
-          }
-          
-          const result = Function('"use strict"; return (' + expression + ')')()
-          if (typeof result !== 'number' || !isFinite(result)) {
-            return 'Error: Invalid mathematical expression'
-          }
-          
-          return `The result of ${expression} is ${result}`
-        } catch (error) {
-          return 'Error: Failed to evaluate expression'
-        }
-        
-      case 'getCurrentTime':
-        try {
-          const timezone = args.timezone || 'UTC'
-          const now = new Date()
-          const timeString = now.toLocaleString('en-US', { 
-            timeZone: timezone,
-            year: 'numeric',
-            month: 'long',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            timeZoneName: 'short'
-          })
-          return `Current time in ${timezone}: ${timeString}`
-        } catch (error) {
-          return 'Error: Failed to get current time'
-        }
-        
-      default:
-        return `Error: Unknown function ${functionName}`
-    }
-  }
-
-  async webSocketError(ws: WebSocket, error: any) {
-    wsLog.error('WebSocket error in Durable Object', error)
-    
-    // Remove the session for this WebSocket (using WebSocket as key)
-    const session = this.sessions.get(ws)
-    if (session) {
-      wsLog.info('Removing session due to WebSocket error', { sessionId: session.id })
-      this.sessions.delete(ws)
-    }
-    
-    // Close the WebSocket with an appropriate error code
-    try {
-      ws.close(1011, 'WebSocket error occurred')
-    } catch (closeError) {
-      wsLog.error('Error closing WebSocket', closeError)
-    }
+    // ... (Legacy method, not used by Agent Loop)
   }
 }
