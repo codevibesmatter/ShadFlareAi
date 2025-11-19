@@ -1040,20 +1040,24 @@ export class AIChatWebSocket extends DurableObject {
 
         // Stream text to client and capture tool calls
         for await (const part of result.fullStream) {
-            if (!this.activeStreams.get(streamKey)) break
-            
-            if (part.type === 'text-delta') {
-                const text = part.textDelta || ''
-                fullContent += text
-                session.socket.send(JSON.stringify({
-                    type: 'stream_chunk',
-                    messageId: message.messageId,
-                    content: text,
-                    done: false
-                }))
-            } else if (part.type === 'tool-call') {
-                currentToolCalls.push(part)
-                aiLogger.info('Tool call detected', { toolName: part.toolName })
+            try {
+                if (!this.activeStreams.get(streamKey)) break
+                
+                if (part.type === 'text-delta') {
+                    const text = part.textDelta || (part as any).text || ''
+                    fullContent += text
+                    session.socket.send(JSON.stringify({
+                        type: 'stream_chunk',
+                        messageId: message.messageId,
+                        content: text,
+                        done: false
+                    }))
+                } else if (part.type === 'tool-call') {
+                    currentToolCalls.push(part)
+                    aiLogger.info('Tool call detected', { toolName: part.toolName })
+                }
+            } catch (e) {
+                aiLogger.error('Error processing stream part', { error: e })
             }
         }
 
