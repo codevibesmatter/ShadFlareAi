@@ -1006,10 +1006,30 @@ export class AIChatWebSocket extends DurableObject {
             }))
         }
 
+        // Convert to CoreMessage format for AI SDK
+        const coreMessages = session.messages.map(msg => {
+            if (msg.role === 'tool' && msg.parts) {
+                return {
+                    role: 'tool',
+                    content: msg.parts
+                }
+            }
+            if (msg.role === 'assistant' && msg.parts) {
+                return {
+                    role: 'assistant',
+                    content: msg.parts
+                }
+            }
+            return {
+                role: msg.role,
+                content: msg.content
+            }
+        })
+
         // Call streamText
         const result = await streamText({
             model: aiModel,
-            messages: session.messages as any,
+            messages: coreMessages as any,
             system: systemMessage,
             tools: Object.keys(tools).length > 0 ? tools : undefined,
             maxSteps: 1, // Force manual loop control
