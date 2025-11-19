@@ -10,7 +10,7 @@
 
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
-import { streamText, streamObject, convertToModelMessages, generateText, tool, createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { streamText, streamObject, convertToModelMessages, generateText, tool, createUIMessageStream, createUIMessageStreamResponse, CoreMessage } from 'ai'
 import { requireAuth } from '../middleware/auth'
 import { injectOrganization } from '../middleware/organization'
 import { neon } from '@neondatabase/serverless'
@@ -130,7 +130,7 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
 
       // Generate title from first user message (Vercel AI Chatbot pattern)
       let title = firstMessage.substring(0, 100) // Fallback title
-
+      
       console.log('🔍 Title generation check:', {
         hasOpenAIKey: !!c.env.OPENAI_API_KEY,
         firstMessage,
@@ -498,8 +498,6 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
         // Track tool calls and results for persistence
-        const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = []
-        const toolResults: Array<{ toolCallId: string; result: unknown }> = []
         const artifactDataMap = new Map<string, { title: string; kind: string; content: string; language?: string }>()
 
         // Define tools based on agent capabilities
@@ -514,13 +512,6 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
           execute: async ({ query }, context?: { toolCallId?: string }) => {
             const toolCallId = context?.toolCallId || nanoid()
             console.log('💭 Querying memories for:', query)
-
-            // Track tool call
-            toolCalls.push({
-              id: toolCallId,
-              name: 'queryMemories',
-              arguments: { query },
-            })
 
             // Search user memories (simple text matching for now)
             const queryLower = query.toLowerCase()
@@ -540,12 +531,6 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
                 result += `- ${mem.key}: ${mem.value}\n`
               })
             }
-
-            // Track tool result
-            toolResults.push({
-              toolCallId,
-              result: { query, matchCount: relevantMemories.length, memories: relevantMemories.map(m => ({ key: m.key, value: m.value })) },
-            })
 
             return result
           },
@@ -567,13 +552,6 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
               const toolCallId = context?.toolCallId || nanoid()
               const artifactId = nanoid()
               console.log('🎨 Creating artifact via tool:', { artifactId, toolCallId, title, kind })
-
-              // Track tool call
-              toolCalls.push({
-                id: toolCallId,
-                name: 'createDocument',
-                arguments: { title, kind },
-              })
 
               // 1. Signal artifact metadata (opens panel)
               writer.write({
@@ -625,18 +603,6 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
                 language: finalArtifact.language,
               })
 
-              // Track tool result
-              toolResults.push({
-                toolCallId,
-                result: {
-                  artifactId,
-                  title: finalArtifact.title,
-                  kind: finalArtifact.kind,
-                  content: finalArtifact.content,
-                  language: finalArtifact.language,
-                },
-              })
-
               console.log('✅ Artifact creation complete:', {
                 artifactId,
                 toolCallId,
@@ -654,78 +620,181 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
         console.log('🔍 Tools defined:', Object.keys(tools).length > 0)
         console.log('🔍 Tool names:', Object.keys(tools))
 
-        // Stream AI response with tool support
-        const result = streamText({
-          model: aiModel,
-          messages,
-          temperature: 0.7,
-          maxTokens: 2048,
-          tools,
-          onFinish: async ({ text, finishReason, usage, response }) => {
-        try {
-          console.log('✅ AI response complete:', {
-            finishReason,
-            usage,
-            textLength: text.length,
-            toolCallsCount: toolCalls.length,
-            toolResultsCount: toolResults.length,
-          })
+        // --- AGENT LOOP ---
+        let step = 0
+        const maxSteps = 5
+        let currentMessages = [...messages] // Start with initial messages
 
-          // 1. Save AI response to database with tool calls and results
-          const assistantMessageId = nanoid()
-          await db.insert(authSchema.message).values({
-            id: assistantMessageId,
-            conversationId: currentConversationId!,
-            organizationId,
-            role: 'assistant',
-            content: text,
-            toolCalls: toolCalls.length > 0 ? toolCalls : null,
-            toolResults: toolResults.length > 0 ? toolResults : null,
-            metadata: {
-              model,
-              usage: {
-                promptTokens: usage.promptTokens,
-                completionTokens: usage.completionTokens,
-                totalTokens: usage.totalTokens,
-              },
-            },
-          })
+        while (step < maxSteps) {
+            step++
+            console.log(`🔄 Agent Loop Step ${step}/${maxSteps}`)
 
-          // Update conversation's updatedAt timestamp for sorting
-          await db.update(authSchema.conversation)
-            .set({ updatedAt: new Date() })
-            .where(eq(authSchema.conversation.id, currentConversationId!))
+            const result = streamText({
+                model: aiModel,
+                messages: currentMessages,
+                temperature: 0.7,
+                maxTokens: 2048,
+                tools,
+                maxSteps: 1, // Manual loop control
+            })
 
-          console.log('💾 Saved assistant message:', assistantMessageId)
+            let fullContent = ''
+            const stepToolCalls: any[] = []
 
-          // 2. AUTO-EXTRACT MEMORIES (after 3+ messages)
-          const messageCountResult = await db
-            .select({ count: sql<number>`cast(count(*) as integer)` })
-            .from(authSchema.message)
-            .where(eq(authSchema.message.conversationId, currentConversationId!))
+            // Iterate stream and forward to writer
+            for await (const part of result.fullStream) {
+                if (part.type === 'text-delta') {
+                    fullContent += part.textDelta
+                    writer.write({ type: 'text-delta', textDelta: part.textDelta })
+                } else if (part.type === 'tool-call') {
+                    stepToolCalls.push(part)
+                    writer.write({ 
+                        type: 'tool-call', 
+                        toolCallId: part.toolCallId, 
+                        toolName: part.toolName, 
+                        args: part.args 
+                    })
+                }
+                // Forward errors?
+                if (part.type === 'error') {
+                    console.error('Stream error:', part.error)
+                }
+            }
 
-          const messageCount = messageCountResult[0].count
+            // Handle step completion
+            if (stepToolCalls.length > 0) {
+                // 1. Append Assistant Message with Tool Calls
+                const assistantMessage: CoreMessage = {
+                    role: 'assistant',
+                    content: [
+                        ...(fullContent ? [{ type: 'text' as const, text: fullContent }] : []),
+                        ...stepToolCalls.map(tc => ({
+                            type: 'tool-call' as const,
+                            toolCallId: tc.toolCallId,
+                            toolName: tc.toolName,
+                            args: tc.args
+                        }))
+                    ]
+                }
+                currentMessages.push(assistantMessage)
+                
+                // Save to DB (intermediate step)
+                await db.insert(authSchema.message).values({
+                    id: nanoid(),
+                    conversationId: currentConversationId!,
+                    organizationId,
+                    role: 'assistant',
+                    content: fullContent,
+                    toolCalls: stepToolCalls.map(tc => ({ id: tc.toolCallId, name: tc.toolName, arguments: tc.args })),
+                    toolResults: null,
+                    metadata: { model, step },
+                })
 
-          // Trigger extraction after 3+ messages
-          if (messageCount >= 3) {
-            console.log('🧠 Starting memory auto-extraction...')
+                // 2. Execute Tools
+                const stepToolResults = []
+                for (const tc of stepToolCalls) {
+                    console.log(`🛠️ Executing tool: ${tc.toolName}`)
+                    
+                    // Find tool definition
+                    const toolDef = tools[tc.toolName]
+                    if (toolDef && toolDef.execute) {
+                        try {
+                            const result = await toolDef.execute(tc.args, { toolCallId: tc.toolCallId })
+                            stepToolResults.push({
+                                type: 'tool-result' as const,
+                                toolCallId: tc.toolCallId,
+                                toolName: tc.toolName,
+                                result: result
+                            })
+                        } catch (error) {
+                            console.error(`❌ Tool execution failed: ${tc.toolName}`, error)
+                            stepToolResults.push({
+                                type: 'tool-result' as const,
+                                toolCallId: tc.toolCallId,
+                                toolName: tc.toolName,
+                                result: `Error: ${error instanceof Error ? error.message : String(error)}`
+                            })
+                        }
+                    } else {
+                        stepToolResults.push({
+                            type: 'tool-result' as const,
+                            toolCallId: tc.toolCallId,
+                            toolName: tc.toolName,
+                            result: 'Error: Tool not found'
+                        })
+                    }
+                }
 
-            // Get recent conversation history for context
-            const recentMessages = await db
-              .select()
-              .from(authSchema.message)
-              .where(eq(authSchema.message.conversationId, currentConversationId!))
-              .orderBy(desc(authSchema.message.createdAt))
-              .limit(10) // Last 10 messages for context
+                // 3. Append Tool Message
+                const toolMessage: CoreMessage = {
+                    role: 'tool',
+                    content: stepToolResults
+                }
+                currentMessages.push(toolMessage)
+                
+                // Save tool results to DB
+                await db.insert(authSchema.message).values({
+                    id: nanoid(),
+                    conversationId: currentConversationId!,
+                    organizationId,
+                    role: 'tool',
+                    content: JSON.stringify(stepToolResults),
+                    toolCalls: null,
+                    toolResults: stepToolResults.map(tr => ({ toolCallId: tr.toolCallId, result: tr.result })),
+                    metadata: { step },
+                })
 
-            // Build conversation context
-            const conversationContext = recentMessages
-              .reverse()
-              .map(m => `${m.role.toUpperCase()}: ${m.content}`)
-              .join('\n\n')
+                // Loop continues
+                continue
+            } else {
+                // No tool calls - Final Response
+                // Save final assistant message
+                await db.insert(authSchema.message).values({
+                    id: nanoid(),
+                    conversationId: currentConversationId!,
+                    organizationId,
+                    role: 'assistant',
+                    content: fullContent,
+                    toolCalls: null,
+                    toolResults: null,
+                    metadata: { model, step, finishReason: 'stop' },
+                })
+                
+                // Update conversation updatedAt
+                await db.update(authSchema.conversation)
+                    .set({ updatedAt: new Date() })
+                    .where(eq(authSchema.conversation.id, currentConversationId!))
+                
+                // Auto-extract memories (logic from original code)
+                try {
+                  // 2. AUTO-EXTRACT MEMORIES (after 3+ messages)
+                  const messageCountResult = await db
+                    .select({ count: sql<number>`cast(count(*) as integer)` })
+                    .from(authSchema.message)
+                    .where(eq(authSchema.message.conversationId, currentConversationId!))
 
-            // Extraction prompt
-            const extractionPrompt = `Analyze this conversation and extract any NEW facts about the user that should be remembered long-term.
+                  const messageCount = messageCountResult[0].count
+
+                  // Trigger extraction after 3+ messages
+                  if (messageCount >= 3) {
+                    console.log('🧠 Starting memory auto-extraction...')
+                    
+                    // Get recent conversation history for context
+                    const recentMessages = await db
+                      .select()
+                      .from(authSchema.message)
+                      .where(eq(authSchema.message.conversationId, currentConversationId!))
+                      .orderBy(desc(authSchema.message.createdAt))
+                      .limit(10) // Last 10 messages for context
+
+                    // Build conversation context
+                    const conversationContext = recentMessages
+                      .reverse()
+                      .map(m => `${m.role.toUpperCase()}: ${m.content}`)
+                      .join('\n\n')
+
+                    // Extraction prompt
+                    const extractionPrompt = `Analyze this conversation and extract any NEW facts about the user that should be remembered long-term.
 
 CONVERSATION HISTORY:
 ${conversationContext}
@@ -776,116 +845,114 @@ If no business facts found, return: {"memories": []}
 
 RESPOND WITH ONLY VALID JSON, NO MARKDOWN, NO EXPLANATION:`
 
-            // Make extraction call (use same model as chat)
-            const extractionResult = await generateText({
-              model: aiModel,
-              prompt: extractionPrompt,
-              temperature: 0.1, // Low temperature for consistent, accurate extraction
-            })
+                    // Make extraction call (use same model as chat)
+                    const extractionResult = await generateText({
+                      model: aiModel,
+                      prompt: extractionPrompt,
+                      temperature: 0.1, // Low temperature for consistent, accurate extraction
+                    })
 
-            console.log('🔍 Raw extraction result:', extractionResult.text)
+                    console.log('🔍 Raw extraction result:', extractionResult.text)
 
-            // Parse extraction result
-            let extractedMemories: Array<{ category: string; key: string; value: string }> = []
-            try {
-              // Clean up response (remove markdown code blocks if present)
-              let cleanedText = extractionResult.text.trim()
-              cleanedText = cleanedText.replace(/```json\n?/g, '')
-              cleanedText = cleanedText.replace(/```\n?/g, '')
-              cleanedText = cleanedText.trim()
+                    // Parse extraction result
+                    let extractedMemories: Array<{ category: string; key: string; value: string }> = []
+                    try {
+                      // Clean up response (remove markdown code blocks if present)
+                      let cleanedText = extractionResult.text.trim()
+                      cleanedText = cleanedText.replace(/```json\n?/g, '')
+                      cleanedText = cleanedText.replace(/```\n?/g, '')
+                      cleanedText = cleanedText.trim()
 
-              const parsed = JSON.parse(cleanedText)
-              extractedMemories = parsed.memories || []
-            } catch (parseError) {
-              console.error('❌ Failed to parse extraction result:', parseError)
-              console.error('Raw text was:', extractionResult.text)
-            }
+                      const parsed = JSON.parse(cleanedText)
+                      extractedMemories = parsed.memories || []
+                    } catch (parseError) {
+                      console.error('❌ Failed to parse extraction result:', parseError)
+                      console.error('Raw text was:', extractionResult.text)
+                    }
 
-            if (extractedMemories.length > 0) {
-              console.log(`✨ Extracted ${extractedMemories.length} potential memories`)
+                    if (extractedMemories.length > 0) {
+                      console.log(`✨ Extracted ${extractedMemories.length} potential memories`)
 
-              // 3. CHECK FOR DUPLICATES & SAVE
-              for (const memory of extractedMemories) {
-                // Validate category
-                const validCategories = [
-                  'business_info',
-                  'target_audience',
-                  'offers',
-                  'current_projects',
-                  'challenges',
-                  'goals',
-                  'personal_info'
-                ]
+                      // 3. CHECK FOR DUPLICATES & SAVE
+                      for (const memory of extractedMemories) {
+                        // Validate category
+                        const validCategories = [
+                          'business_info',
+                          'target_audience',
+                          'offers',
+                          'current_projects',
+                          'challenges',
+                          'goals',
+                          'personal_info'
+                        ]
 
-                if (!validCategories.includes(memory.category)) {
-                  console.warn(`⚠️  Skipping invalid category: ${memory.category}`)
-                  continue
-                }
+                        if (!validCategories.includes(memory.category)) {
+                          console.warn(`⚠️  Skipping invalid category: ${memory.category}`)
+                          continue
+                        }
 
-                // Check if similar memory already exists (same user, org, category, key)
-                const [existing] = await db
-                  .select()
-                  .from(memories)
-                  .where(
-                    and(
-                      eq(memories.userId, user.id),
-                      eq(memories.organizationId, organizationId),
-                      eq(memories.category, memory.category),
-                      eq(memories.key, memory.key)
-                    )
-                  )
-                  .limit(1)
+                        // Check if similar memory already exists (same user, org, category, key)
+                        const [existing] = await db
+                          .select()
+                          .from(memories)
+                          .where(
+                            and(
+                              eq(memories.userId, user.id),
+                              eq(memories.organizationId, organizationId),
+                              eq(memories.category, memory.category),
+                              eq(memories.key, memory.key)
+                            )
+                          )
+                          .limit(1)
 
-                if (existing) {
-                  // Update if value changed
-                  if (existing.value !== memory.value) {
-                    await db
-                      .update(memories)
-                      .set({
-                        value: memory.value,
-                        source: 'auto',
-                        updatedAt: new Date(),
-                      })
-                      .where(eq(memories.id, existing.id))
+                        if (existing) {
+                          // Update if value changed
+                          if (existing.value !== memory.value) {
+                            await db
+                              .update(memories)
+                              .set({
+                                value: memory.value,
+                                source: 'auto',
+                                updatedAt: new Date(),
+                              })
+                              .where(eq(memories.id, existing.id))
 
-                    console.log(`🔄 Updated memory: [${memory.category}] ${memory.key} = ${memory.value}`)
+                            console.log(`🔄 Updated memory: [${memory.category}] ${memory.key} = ${memory.value}`)
+                          } else {
+                            console.log(`⏭️  Memory unchanged: [${memory.category}] ${memory.key}`)
+                          }
+                        } else {
+                          // Insert new memory
+                          await db.insert(memories).values({
+                            id: nanoid(),
+                            userId: user.id,
+                            organizationId: organizationId,
+                            key: memory.key,
+                            value: memory.value,
+                            category: memory.category,
+                            source: 'auto', // Mark as auto-extracted
+                            createdAt: new Date(),
+                            updatedAt: new Date(),
+                          })
+
+                          console.log(`💾 Saved new memory: [${memory.category}] ${memory.key} = ${memory.value}`)
+                        }
+                      }
+                    } else {
+                      console.log('⏭️  No new business facts to extract from this conversation')
+                    }
                   } else {
-                    console.log(`⏭️  Memory unchanged: [${memory.category}] ${memory.key}`)
+                    console.log(`⏭️  Skipping extraction (only ${messageCount} messages, need 3+)`)
                   }
-                } else {
-                  // Insert new memory
-                  await db.insert(memories).values({
-                    id: nanoid(),
-                    userId: user.id,
-                    organizationId: organizationId,
-                    key: memory.key,
-                    value: memory.value,
-                    category: memory.category,
-                    source: 'auto', // Mark as auto-extracted
-                    createdAt: new Date(),
-                    updatedAt: new Date(),
-                  })
-
-                  console.log(`💾 Saved new memory: [${memory.category}] ${memory.key} = ${memory.value}`)
+                } catch (error) {
+                  console.error('❌ Error in memory extraction:', error)
                 }
-              }
-            } else {
-              console.log('⏭️  No new business facts to extract from this conversation')
+                
+                break // Exit loop
             }
-          } else {
-            console.log(`⏭️  Skipping extraction (only ${messageCount} messages, need 3+)`)
-          }
-
-        } catch (error) {
-          console.error('❌ Error in onFinish:', error)
         }
-      },
-        })
-
-        console.log('📡 Stream created, merging into writer')
-
-        // Merge AI stream into writer (includes custom artifact data)
-        writer.merge(result.toUIMessageStream())
+        
+        writer.close()
       },
     })
 
