@@ -1043,11 +1043,12 @@ export class AIChatWebSocket extends DurableObject {
             if (!this.activeStreams.get(streamKey)) break
             
             if (part.type === 'text-delta') {
-                fullContent += part.textDelta
+                const text = part.textDelta || ''
+                fullContent += text
                 session.socket.send(JSON.stringify({
                     type: 'stream_chunk',
                     messageId: message.messageId,
-                    content: part.textDelta,
+                    content: text,
                     done: false
                 }))
             } else if (part.type === 'tool-call') {

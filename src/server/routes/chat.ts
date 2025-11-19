@@ -644,8 +644,9 @@ chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
             // Iterate stream and forward to writer
             for await (const part of result.fullStream) {
                 if (part.type === 'text-delta') {
-                    fullContent += part.textDelta
-                    writer.write({ type: 'text-delta', textDelta: part.textDelta })
+                    const text = part.textDelta || ''
+                    fullContent += text
+                    writer.write({ type: 'text-delta', textDelta: text })
                 } else if (part.type === 'tool-call') {
                     stepToolCalls.push(part)
                     writer.write({ 
