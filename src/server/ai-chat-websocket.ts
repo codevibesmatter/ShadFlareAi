@@ -26,7 +26,7 @@ interface MessagePart {
 
 // Message format supporting both legacy (content only) and AI SDK v5 (with parts)
 interface ChatMessage {
-  role: 'user' | 'assistant' | 'system'
+  role: 'user' | 'assistant' | 'system' | 'tool'
   content: string
   parts?: MessagePart[]
 }
@@ -852,11 +852,8 @@ export class AIChatWebSocket extends DurableObject {
       const enableFunctionCalling = message.enableFunctionCalling && 
         (session.model === 'hermes-2-pro' || session.model === 'gemini-2.5-flash-lite')
 
-      if (enableFunctionCalling) {
-        await this.handleFunctionCallingChat(session, message)
-      } else {
-        await this.handleStreamingChat(session, message)
-      }
+      // Use the new Agent Loop for all chats
+      await this.handleAgentLoop(session, message)
 
     } catch (error) {
       session.socket.send(JSON.stringify({
@@ -864,6 +861,277 @@ export class AIChatWebSocket extends DurableObject {
         message: 'Failed to process chat message',
         error: error instanceof Error ? error.message : String(error)
       }))
+    }
+  }
+
+  private async handleAgentLoop(session: ChatSession, message: any) {
+    try {
+      const conversationId = message.conversationId || session.id
+      const streamKey = `${session.id}-${message.messageId}`
+      this.activeStreams.set(streamKey, true)
+
+      aiLogger.info('Starting Agent Loop', {
+        sessionId: session.id,
+        conversationId,
+        messageId: message.messageId
+      })
+
+      // Step 1: Load context (memories + RAG)
+      let systemMessage = ''
+      let agentInstructions = ''
+
+      // Load agent instructions if agentId provided
+      if (message.agentId && message.organizationId) {
+        const sqlClient = neon(this.env.DATABASE_URL)
+        const db = drizzle(sqlClient, { schema: { agents } })
+
+        const agent = await db.query.agents.findFirst({
+          where: and(
+            eq(agents.id, message.agentId),
+            eq(agents.organizationId, message.organizationId)
+          )
+        })
+
+        if (agent) {
+          agentInstructions = agent.instructions || ''
+          aiLogger.info('Loaded agent instructions', { agentId: message.agentId })
+        }
+      }
+
+      // Load RAG context if agent has KB
+      let knowledgeBaseContext = ''
+      if (message.agentId && message.organizationId && message.content) {
+        knowledgeBaseContext = await this.performRAGSearch(
+          message.agentId,
+          message.content,
+          message.organizationId
+        )
+      }
+
+      // Load user memories
+      let memoryContext = ''
+      if (message.userId && message.organizationId) {
+        const sqlClient = neon(this.env.DATABASE_URL)
+        const db = drizzle(sqlClient, { schema: { memories } })
+
+        const userMemories = await db
+          .select()
+          .from(memories)
+          .where(
+            and(
+              eq(memories.userId, message.userId),
+              eq(memories.organizationId, message.organizationId)
+            )
+          )
+          .orderBy(asc(memories.category), desc(memories.createdAt))
+
+        if (userMemories.length > 0) {
+          const categories = {
+            business_info: 'Business Information',
+            target_audience: 'Target Audience',
+            offers: 'Offers & Services',
+            current_projects: 'Current Projects',
+            challenges: 'Challenges & Pain Points',
+            goals: 'Goals & Objectives',
+            personal_info: 'Personal Context',
+          }
+
+          let formatted = '\n\n═══ USER BUSINESS CONTEXT ═══\n'
+          for (const [categoryKey, categoryLabel] of Object.entries(categories)) {
+            const categoryMemories = userMemories.filter((m: any) => m.category === categoryKey)
+            if (categoryMemories.length > 0) {
+              formatted += `\n${categoryLabel}:\n`
+              categoryMemories.forEach((mem: any) => {
+                formatted += `  • ${mem.key}: ${mem.value}\n`
+              })
+            }
+          }
+          formatted += '\n═══════════════════════════════'
+          memoryContext = formatted
+        }
+      }
+
+      // Build system message
+      systemMessage = agentInstructions + knowledgeBaseContext + memoryContext
+
+      // Step 2: The Loop
+      let step = 0
+      const maxSteps = 5 // Phase 2: Allow multiple steps for tools
+
+      while (step < maxSteps) {
+        step++
+        aiLogger.info(`Agent Loop Step ${step}/${maxSteps}`)
+
+        // Get AI model
+        const aiModel = getModel({
+            ANTHROPIC_API_KEY: this.env.ANTHROPIC_API_KEY,
+            OPENAI_API_KEY: this.env.OPENAI_API_KEY,
+            XAI_API_KEY: this.env.XAI_API_KEY,
+        }, session.model)
+
+        // Define tools (Phase 2: queryMemories only)
+        const tools: Record<string, any> = {}
+        if (message.userId && message.organizationId && typeof message.userId === 'string' && typeof message.organizationId === 'string') {
+            tools.queryMemories = tool({
+                description: 'Search user memories for specific information about their business, goals, personal details, etc.',
+                inputSchema: z.object({
+                    query: z.string().describe('What information to search for in memories'),
+                }),
+                execute: async ({ query }) => {
+                    return await this.queryMemoriesHelper(query, message.userId, message.organizationId)
+                },
+            })
+        }
+
+        // createDocument tool
+        if (message.enableArtifacts) {
+            tools.createDocument = tool({
+                description: 'Create an interactive artifact that streams to the side panel.',
+                inputSchema: z.object({
+                    title: z.string().describe('Descriptive title for the artifact'),
+                    kind: z.enum(['document', 'code', 'html', 'react']).describe('Artifact type'),
+                }),
+                execute: async ({ title, kind }) => {
+                    const result = await this.createDocumentArtifact(title, kind, session, message.messageId)
+                    return `Created artifact: ${title}`
+                },
+            })
+        }
+
+        // Notify client of stream start (only on first step)
+        if (step === 1) {
+            session.socket.send(JSON.stringify({
+                type: 'stream_start',
+                messageId: message.messageId
+            }))
+        }
+
+        // Call streamText
+        const result = await streamText({
+            model: aiModel,
+            messages: session.messages as any,
+            system: systemMessage,
+            tools: Object.keys(tools).length > 0 ? tools : undefined,
+            maxSteps: 1, // Force manual loop control
+        })
+
+        let fullContent = ''
+        const currentToolCalls: any[] = []
+
+        // Stream text to client and capture tool calls
+        for await (const part of result.fullStream) {
+            if (!this.activeStreams.get(streamKey)) break
+            
+            if (part.type === 'text-delta') {
+                fullContent += part.textDelta
+                session.socket.send(JSON.stringify({
+                    type: 'stream_chunk',
+                    messageId: message.messageId,
+                    content: part.textDelta,
+                    done: false
+                }))
+            } else if (part.type === 'tool-call') {
+                currentToolCalls.push(part)
+                aiLogger.info('Tool call detected', { toolName: part.toolName })
+            }
+        }
+
+        // Check cancellation
+        if (!this.activeStreams.get(streamKey)) break
+
+        // Handle Tool Calls
+        if (currentToolCalls.length > 0) {
+            // 1. Add assistant message with tool calls to history
+            const assistantMessageParts: MessagePart[] = []
+            if (fullContent) assistantMessageParts.push({ type: 'text', text: fullContent })
+            
+            currentToolCalls.forEach(tc => {
+                assistantMessageParts.push({
+                    type: 'tool-call',
+                    toolCallId: tc.toolCallId,
+                    toolName: tc.toolName,
+                    args: tc.args
+                })
+            })
+
+            this.saveMessageToDB(conversationId, 'assistant', fullContent, assistantMessageParts)
+            session.messages.push({ role: 'assistant', content: fullContent, parts: assistantMessageParts })
+
+            // 2. Execute Tools
+            const toolResults: MessagePart[] = []
+            
+            for (const tc of currentToolCalls) {
+                if (tc.toolName === 'queryMemories') {
+                    aiLogger.info('Executing queryMemories manually')
+                    const result = await this.queryMemoriesHelper(tc.args.query, message.userId, message.organizationId)
+                    
+                    toolResults.push({
+                        type: 'tool-result',
+                        toolCallId: tc.toolCallId,
+                        toolName: tc.toolName,
+                        result: result
+                    })
+                } else if (tc.toolName === 'createDocument') {
+                    aiLogger.info('Executing createDocument manually')
+                    const result = await this.createDocumentArtifact(tc.args.title, tc.args.kind, session, message.messageId)
+                    
+                    toolResults.push({
+                        type: 'tool-result',
+                        toolCallId: tc.toolCallId,
+                        toolName: tc.toolName,
+                        result: `Created artifact: ${result.title}`
+                    })
+                }
+            }
+
+            // 3. Add tool results to history
+            this.saveMessageToDB(conversationId, 'tool', JSON.stringify(toolResults), toolResults)
+            session.messages.push({
+                role: 'tool',
+                content: JSON.stringify(toolResults),
+                parts: toolResults
+            })
+
+            // Loop continues to next step
+            continue
+        }
+
+        // Handle completion (No tool calls)
+        if (this.activeStreams.get(streamKey)) {
+             session.socket.send(JSON.stringify({
+                type: 'stream_chunk',
+                messageId: message.messageId,
+                content: '',
+                done: true
+            }))
+
+            // Save final message
+            const parts: MessagePart[] = [{ type: 'text', text: fullContent }]
+            this.saveMessageToDB(conversationId, 'assistant', fullContent, parts)
+            session.messages.push({ role: 'assistant', content: fullContent, parts })
+            
+            return // Exit loop
+        }
+      }
+
+      // If we exit the loop without returning, we reached max steps
+      aiLogger.warn('Agent Loop reached max steps', { sessionId: session.id })
+      session.socket.send(JSON.stringify({
+        type: 'stream_error',
+        messageId: message.messageId,
+        error: 'Agent reached maximum steps without final response'
+      }))
+
+    } catch (error) {
+        aiLogger.error('Agent Loop Error', { error })
+        session.socket.send(JSON.stringify({
+            type: 'stream_error',
+            messageId: message.messageId,
+            error: error instanceof Error ? error.message : String(error)
+        }))
+    } finally {
+        const streamKey = `${session.id}-${message.messageId}`
+        this.activeStreams.delete(streamKey)
     }
   }
 
