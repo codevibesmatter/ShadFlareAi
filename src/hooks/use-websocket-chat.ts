@@ -208,6 +208,8 @@ export function useWebSocketChat({
                   artifact: data.data
                 })
               }
+              // Reset loading state to re-enable chat input
+              setState(prev => ({ ...prev, isLoading: false }))
               break
           }
         } catch (err) {

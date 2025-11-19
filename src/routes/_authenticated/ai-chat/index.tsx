@@ -528,31 +528,22 @@ function ChatPage() {
     </div>
 
       {/* Artifact Side Panel */}
-      {isPanelOpen && artifacts.length > 0 && (() => {
-        const currentArtifact = artifacts[currentArtifactIndex]
-        const messageId = currentArtifact?.metadata?.messageId
-        console.log('🎨 Rendering ArtifactSidePanel:', {
-          artifactId: currentArtifact?.id,
-          messageId: messageId,
-          metadata: currentArtifact?.metadata,
-        })
-        return (
-          <ArtifactSidePanel
-            artifacts={artifacts}
-            currentIndex={currentArtifactIndex}
-            onIndexChange={setCurrentArtifactIndex}
-            onClose={() => setIsPanelOpen(false)}
-            conversationId={effectiveConversationId}
-            messageId={messageId as string | undefined}
-            onArtifactUpdate={(updatedArtifact) => {
+      {isPanelOpen && artifacts.length > 0 && (
+        <ArtifactSidePanel
+          artifacts={artifacts}
+          currentIndex={currentArtifactIndex}
+          onIndexChange={setCurrentArtifactIndex}
+          onClose={() => setIsPanelOpen(false)}
+          conversationId={effectiveConversationId}
+          messageId={artifacts[currentArtifactIndex]?.metadata?.messageId as string | undefined}
+          onArtifactUpdate={(updatedArtifact) => {
             setArtifacts((prev) =>
               prev.map((a) => (a.id === updatedArtifact.id ? updatedArtifact : a))
             )
           }}
           className="w-1/2 h-full"
         />
-        )
-      })()}
+      )}
     </div>
   )
 }
