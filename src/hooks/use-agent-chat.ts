@@ -151,14 +151,12 @@ export function useAgentChatSession({
       return;
     }
 
-    // Send message via SDK
+    // Send message via SDK with context in metadata
     await sdkSendMessage(
       {
         role: 'user',
-        parts: [{ type: 'text', text: content }]
-      },
-      {
-        body: {
+        parts: [{ type: 'text', text: content }],
+        metadata: {
           agentId,
           userId,
           organizationId,

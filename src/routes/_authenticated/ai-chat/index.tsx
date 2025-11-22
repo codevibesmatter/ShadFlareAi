@@ -270,6 +270,17 @@ function ChatPage() {
   // Map Agents SDK state to useChat-compatible status for UI components
   const status = agentSession.isStreaming ? 'streaming' : agentSession.isConnected ? 'awaiting_message' : 'idle'
 
+  // Clear agent history when conversation changes (prevent message merging)
+  useEffect(() => {
+    console.log('🔄 Conversation changed, clearing agent history:', effectiveConversationId)
+    // Clear local messages
+    setMessages([])
+    // Clear Agents SDK history to prevent messages from different conversations merging
+    if (agentSession.clearHistory) {
+      agentSession.clearHistory()
+    }
+  }, [effectiveConversationId, agentSession.clearHistory])
+
   // Sync Agents SDK messages to local state
   useEffect(() => {
     setMessages(agentSession.messages)
