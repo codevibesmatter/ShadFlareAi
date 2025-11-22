@@ -94,7 +94,7 @@ bucket_name = "knowledge-base-docs"
 remote = true
 
 [[env.development.durable_objects.bindings]]
-name = "AGENTS"
+name = "chat"
 class_name = "chat"
 
 # Deprecated: Migrated to Agents SDK (Chat DO above)
@@ -134,7 +134,7 @@ DEEPGRAM_API_KEY = ""
 # not_found_handling = "single-page-application"
 
 [[durable_objects.bindings]]
-name = "AGENTS"
+name = "chat"
 class_name = "chat"
 
 # Deprecated: Migrated to Agents SDK (Chat DO above)
