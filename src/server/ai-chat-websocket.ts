@@ -635,14 +635,21 @@ export class AIChatWebSocket extends DurableObject {
       })
 
       // 3. Stream content deltas to client
+      let lastContent = ''
       for await (const delta of fullStream) {
         if (delta.type === 'object' && delta.object.content) {
-          session.socket.send(JSON.stringify({
-            type: 'artifact_delta',
-            artifactId,
-            messageId,
-            data: delta.object.content
-          }))
+          const currentContent = delta.object.content
+          const contentDelta = currentContent.slice(lastContent.length)
+          
+          if (contentDelta) {
+            session.socket.send(JSON.stringify({
+              type: 'artifact_delta',
+              artifactId,
+              messageId,
+              data: contentDelta
+            }))
+            lastContent = currentContent
+          }
         }
       }
 
