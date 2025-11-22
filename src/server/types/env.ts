@@ -20,7 +20,7 @@ export interface Env {
   GOOGLE_GENERATIVE_AI_API_KEY?: string;
 
   // Durable Object bindings
-  chat: DurableObjectNamespace;
+  Chat: DurableObjectNamespace;
   USER_SYS_DO: DurableObjectNamespace;
   VOICE_AI_WEBSOCKET?: DurableObjectNamespace;
 

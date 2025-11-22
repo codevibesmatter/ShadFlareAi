@@ -1558,7 +1558,8 @@ app.post('/api/tts-test', async (c) => {
 // ============================================================================
 // Route all agent requests to the Agents SDK
 // This handles WebSocket connections and HTTP requests for AI chat agents
-app.all('/api/agents/:agent/*', async (c) => {
+// SDK expects /agents/:agent/:name pattern (no /api prefix)
+app.all('/agents/:agent/*', async (c) => {
   try {
     // Route the request to the Chat agent via Agents SDK
     const response = await routeAgentRequest(c.req.raw, c.env);
@@ -1578,7 +1579,7 @@ app.all('/api/agents/:agent/*', async (c) => {
   }
 });
 
-// Old WebSocket endpoint removed - migrated to Agents SDK at /api/agents/:agent/*
+// Old WebSocket endpoint removed - migrated to Agents SDK at /agents/:agent/*
 
 // WebSocket endpoint for Voice AI (must come before catch-all route)
 app.get('/ws/voice-ai', async (c) => {
@@ -1735,5 +1736,5 @@ app.get('*', async (c) => {
 
 
 export default app
-// Export with lowercase 'chat' for Agents SDK routing (matches agent: 'chat' in frontend)
-export { Chat as chat, VoiceAIWebSocket, UserSysDO }
+// Export Chat class - Agents SDK will convert to kebab-case 'chat' in URLs
+export { Chat, VoiceAIWebSocket, UserSysDO }

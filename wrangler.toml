@@ -94,8 +94,8 @@ bucket_name = "knowledge-base-docs"
 remote = true
 
 [[env.development.durable_objects.bindings]]
-name = "chat"
-class_name = "chat"
+name = "Chat"
+class_name = "Chat"
 
 # Deprecated: Migrated to Agents SDK (Chat DO above)
 # [[env.development.durable_objects.bindings]]
@@ -134,8 +134,8 @@ DEEPGRAM_API_KEY = ""
 # not_found_handling = "single-page-application"
 
 [[durable_objects.bindings]]
-name = "chat"
-class_name = "chat"
+name = "Chat"
+class_name = "Chat"
 
 # Deprecated: Migrated to Agents SDK (Chat DO above)
 # [[durable_objects.bindings]]
@@ -164,7 +164,7 @@ new_sqlite_classes = ["UserSysDO"]
 
 [[migrations]]
 tag = "v4"
-new_sqlite_classes = ["chat"]
+new_sqlite_classes = ["Chat"]
 
 [[migrations]]
 tag = "v5"
