@@ -94,6 +94,10 @@ bucket_name = "knowledge-base-docs"
 remote = true
 
 [[env.development.durable_objects.bindings]]
+name = "AGENTS"
+class_name = "Chat"
+
+[[env.development.durable_objects.bindings]]
 name = "AI_CHAT_WEBSOCKET"
 class_name = "AIChatWebSocket"
 
@@ -129,6 +133,10 @@ DEEPGRAM_API_KEY = ""
 # not_found_handling = "single-page-application"
 
 [[durable_objects.bindings]]
+name = "AGENTS"
+class_name = "Chat"
+
+[[durable_objects.bindings]]
 name = "AI_CHAT_WEBSOCKET"
 class_name = "AIChatWebSocket"
 
@@ -151,6 +159,10 @@ new_sqlite_classes = ["VoiceAIWebSocket"]
 [[migrations]]
 tag = "v3"
 new_sqlite_classes = ["UserSysDO"]
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["Chat"]
 
 # Secrets (set via: wrangler secret put <NAME>):
 # - DATABASE_URL: Neon Postgres connection string

@@ -3,6 +3,8 @@ import { OpenAPIHono } from '@hono/zod-openapi'
 import { cors } from 'hono/cors'
 import { streamText } from 'ai'
 import { createWorkersAI } from 'workers-ai-provider'
+import { routeAgentRequest } from 'agents'
+import { Chat } from './agents/chat-agent'
 import { AIChatWebSocket } from './ai-chat-websocket'
 import { VoiceAIWebSocket } from './voice-ai-websocket'
 import { UserSysDO } from './durable-objects/user-sys-do'
@@ -1552,7 +1554,33 @@ app.post('/api/tts-test', async (c) => {
   }
 })
 
+// ============================================================================
+// AGENTS SDK ROUTING (Cloudflare Agents)
+// ============================================================================
+// Route all agent requests to the Agents SDK
+// This handles WebSocket connections and HTTP requests for AI chat agents
+app.all('/api/agents/:agent/*', async (c) => {
+  try {
+    // Route the request to the Chat agent via Agents SDK
+    const response = await routeAgentRequest(c.req.raw, c.env);
+
+    if (response) {
+      return response;
+    }
+
+    // Agent not found
+    return c.json({ error: 'Agent not found' }, 404);
+  } catch (error) {
+    console.error('Agent request failed:', error);
+    return c.json({
+      error: 'Agent request failed',
+      message: error instanceof Error ? error.message : 'Unknown error'
+    }, 500);
+  }
+});
+
 // WebSocket endpoint for AI chat (must come before catch-all route)
+// TODO: This will be deprecated in favor of Agents SDK routing above
 app.get('/ws/ai-chat', async (c) => {
   console.log('WebSocket endpoint hit:', c.req.path)
   console.log('Headers:', Object.fromEntries(c.req.raw.headers.entries()))
@@ -1741,4 +1769,4 @@ app.get('*', async (c) => {
 
 
 export default app
-export { AIChatWebSocket, VoiceAIWebSocket, UserSysDO }
+export { Chat, AIChatWebSocket, VoiceAIWebSocket, UserSysDO }
