@@ -81,7 +81,10 @@ export function useAgentChatSession({
   // Connect to the Chat agent
   const agent = useAgent({
     agent: 'chat',
-    // Pass context in request body
+    // Use conversationId as the unique agent name to ensure 1:1 mapping with Durable Object
+    // This ensures state isolation and correct history loading
+    name: conversationId || 'default',
+    // Pass context in request body (mapped to query params or body by SDK)
     body: {
       agentId,
       userId,
@@ -142,9 +145,11 @@ export function useAgentChatSession({
     content: string,
     metadata?: Record<string, unknown>
   ) => {
+    console.log('🚀 [Frontend] sendMessage called', { content: content.substring(0, 50) });
+
     if (!agentId || !userId || !organizationId) {
       const error = new Error('Missing required context for sending message');
-      console.error(error.message, {
+      console.error('❌ [Frontend] Missing context:', {
         agentId,
         userId,
         organizationId
@@ -152,21 +157,32 @@ export function useAgentChatSession({
       throw error;
     }
 
-    // Send message via SDK with context in metadata
-    await sdkSendMessage(
-      {
-        role: 'user',
-        parts: [{ type: 'text', text: content }],
-        metadata: {
-          agentId,
-          userId,
-          organizationId,
-          conversationId,
-          model,
-          ...metadata
-        }
+    const messagePayload = {
+      role: 'user' as const,
+      parts: [{ type: 'text' as const, text: content }],
+      metadata: {
+        agentId,
+        userId,
+        organizationId,
+        conversationId,
+        model,
+        ...metadata
       }
-    );
+    };
+
+    console.log('📤 [Frontend] Sending message with metadata:', {
+      agentId,
+      userId,
+      organizationId,
+      conversationId,
+      model,
+      messagePreview: content.substring(0, 50)
+    });
+
+    // Send message via SDK with context in metadata
+    await sdkSendMessage(messagePayload);
+
+    console.log('✅ [Frontend] Message sent to Agents SDK');
   }, [sdkSendMessage, agentId, userId, organizationId, conversationId, model]);
 
   // Map status to boolean flags

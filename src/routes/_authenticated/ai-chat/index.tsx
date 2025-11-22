@@ -353,26 +353,34 @@ function ChatPage() {
   // WebSocket message handler
   const handleSendMessage = useCallback(
     async (text: string) => {
-      if (!text?.trim()) return
+      console.log('🔵 [Chat Page] handleSendMessage called', { text: text.substring(0, 50), isConnected });
+
+      if (!text?.trim()) {
+        console.log('⚠️ [Chat Page] Empty message, ignoring');
+        return;
+      }
 
       if (!isConnected) {
-        console.error('❌ Agents SDK not connected')
-        return
+        console.error('❌ [Chat Page] Agents SDK not connected');
+        return;
       }
 
       try {
+        console.log('➡️ [Chat Page] Calling agentSession.sendMessage...');
         // Send via Agents SDK (context already passed in hook initialization)
-        await agentSession.sendMessage(text)
+        await agentSession.sendMessage(text);
+
+        console.log('✅ [Chat Page] agentSession.sendMessage completed');
 
         // Invalidate conversations list on first message
         if (messages.length === 0) {
-          invalidateConversations()
+          invalidateConversations();
         }
 
         // No need to navigate - conversationId is already in search params from New Chat logic
         // This prevents switching from WebSocket route to old HTTP route
       } catch (err) {
-        console.error('❌ Send failed:', err)
+        console.error('❌ [Chat Page] Send failed:', err);
       }
     },
     [agentSession.sendMessage, isConnected, messages.length, invalidateConversations]

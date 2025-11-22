@@ -52,6 +52,135 @@ export class Chat extends AIChatAgent<Env> {
   }
 
   /**
+   * Handle WebSocket connection request
+   * Overrides default fetch to load conversation history from DB
+   */
+  async fetch(request: Request): Promise<Response> {
+    try {
+      const url = new URL(request.url);
+      const upgradeHeader = request.headers.get('Upgrade');
+      
+      // Only intercept WebSocket upgrades to load history
+      if (upgradeHeader === 'websocket') {
+        // Try to get conversationId from query params (if passed by client)
+        let conversationId = url.searchParams.get('conversationId');
+        
+        // Fallback: Extract from URL path (convention /api/agents/chat/:name)
+        if (!conversationId) {
+          const pathParts = url.pathname.split('/');
+          const potentialId = pathParts[pathParts.length - 1];
+          // Avoid using 'chat' if it's the agent name alias without an ID
+          if (potentialId && potentialId !== 'chat' && potentialId !== 'websocket') {
+            conversationId = potentialId;
+          }
+        }
+
+        const userId = url.searchParams.get('userId');
+        const organizationId = url.searchParams.get('organizationId');
+        
+        if (conversationId && userId && organizationId) {
+          console.log('🔌 WebSocket connection with context:', { conversationId, userId, organizationId });
+          
+          this.conversationId = conversationId;
+          this.userId = userId;
+          this.organizationId = organizationId;
+          
+          // Load history if not already in memory
+          if (!this.messages || this.messages.length === 0) {
+            await this.loadHistoryFromDb(conversationId, organizationId);
+          }
+        } else {
+          console.warn('⚠️ WebSocket connection missing context:', { 
+            hasConversationId: !!conversationId, 
+            hasUserId: !!userId, 
+            hasOrgId: !!organizationId,
+            path: url.pathname
+          });
+        }
+      }
+      
+      // Call super.fetch to handle the actual WebSocket upgrade and Agent logic
+      // @ts-ignore - AIChatAgent extends DurableObject but types might not be exposed perfectly
+      return super.fetch(request);
+    } catch (error) {
+      console.error('Error in Chat.fetch:', error);
+      // Fallback to super.fetch even on error to ensure connection
+      // @ts-ignore
+      return super.fetch(request);
+    }
+  }
+
+  /**
+   * Load conversation history from Postgres
+   */
+  private async loadHistoryFromDb(conversationId: string, organizationId: string) {
+    try {
+      console.log('📖 Loading history from DB for:', conversationId);
+      const sqlClient = neon(this.env.DATABASE_URL);
+      const db = drizzle(sqlClient, { schema: { message } }); // Use imported 'message' schema alias
+
+      const messages = await db
+        .select()
+        .from(message)
+        .where(
+          and(
+            eq(message.conversationId, conversationId),
+            eq(message.organizationId, organizationId)
+          )
+        )
+        .orderBy(asc(message.createdAt));
+
+      if (messages.length > 0) {
+        // Convert DB messages to AI SDK CoreMessage format
+        const coreMessages = messages.map(msg => {
+          // Parse tool calls if present
+          let toolCalls = undefined;
+          if (msg.toolCalls) {
+            try {
+              toolCalls = typeof msg.toolCalls === 'string' 
+                ? JSON.parse(msg.toolCalls) 
+                : msg.toolCalls;
+            } catch (e) { console.error('Failed to parse tool calls', e); }
+          }
+
+          // Construct message
+          const coreMsg: any = {
+            id: msg.id,
+            role: msg.role as any,
+            content: msg.content || '',
+            createdAt: msg.createdAt,
+          };
+
+          if (toolCalls) {
+            // If it has tool calls, we might need to structure it differently for AI SDK v5
+            // But basic content + parts usually works.
+            // For now, we'll trust the base agent to handle standard properties.
+            // Note: AIChatAgent uses `this.messages` which expects CoreMessage or UIMessage.
+          }
+          
+          return coreMsg;
+        });
+
+        // Update Agent state
+        // Use saveMessages to update state (it persists to DO storage usually)
+        // Or just set this.messages if saveMessages appends
+        // this.messages = coreMessages; // Direct set might be safer for "initial load"
+        
+        // We need to be careful not to duplicate if DO storage already has them.
+        // But we checked if (this.messages.length === 0).
+        
+        // Note: AIChatAgent likely expects specific format. 
+        // We'll use a protected method if available, or just set the property.
+        (this as any).messages = coreMessages;
+        
+        console.log(`✅ Loaded ${coreMessages.length} messages into Agent memory`);
+      }
+    } catch (error) {
+      console.error('❌ Failed to load history from DB:', error);
+    }
+  }
+
+  /**
    * Handles incoming chat messages and manages the response stream
    */
   async onChatMessage(
@@ -59,9 +188,23 @@ export class Chat extends AIChatAgent<Env> {
     _options?: { abortSignal?: AbortSignal }
   ) {
     try {
+      console.log('🎯 [Backend] onChatMessage called!', {
+        messageCount: this.messages.length,
+        hasMessages: this.messages.length > 0,
+        firstMessageHasMetadata: !!this.messages[0]?.metadata
+      });
+
       // Extract context from initial message metadata
       // This is passed from the frontend when opening a conversation
       const initialMessage = this.messages[0];
+
+      console.log('📨 [Backend] Initial message:', {
+        exists: !!initialMessage,
+        role: initialMessage?.role,
+        hasMetadata: !!initialMessage?.metadata,
+        metadata: initialMessage?.metadata
+      });
+
       if (initialMessage?.metadata) {
         this.userId = (initialMessage.metadata as any).userId;
         this.organizationId = (initialMessage.metadata as any).organizationId;
@@ -69,10 +212,11 @@ export class Chat extends AIChatAgent<Env> {
         this.conversationId = (initialMessage.metadata as any).conversationId;
       }
 
-      console.log('💬 Chat message received', {
+      console.log('💬 [Backend] Chat message received', {
         userId: this.userId,
         organizationId: this.organizationId,
         agentId: this.agentId,
+        conversationId: this.conversationId,
         messageCount: this.messages.length
       });
 
