@@ -24,7 +24,7 @@ import { tools, executions } from '../lib/agent-tools';
 import { loadAgentContext } from '../lib/agent-context';
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
-import { eq } from 'drizzle-orm';
+import { eq, and, asc } from 'drizzle-orm';
 import { conversations as conversation } from '../../../database/schema/conversations';
 import { messages as message } from '../../../database/schema/messages';
 import type { Env } from '../types/env';
@@ -273,6 +273,14 @@ export class Chat extends AIChatAgent<Env> {
 
           // Configure AI model with correct provider
           const modelName = agentContext.model;
+
+          console.log('🔑 API Keys check:', {
+            hasAnthropicKey: !!this.env.ANTHROPIC_API_KEY,
+            hasOpenAIKey: !!this.env.OPENAI_API_KEY,
+            anthropicKeyLength: this.env.ANTHROPIC_API_KEY?.length || 0,
+            modelName
+          });
+
           const model = modelName.startsWith('claude-')
             ? anthropic(modelName, {
                 apiKey: this.env.ANTHROPIC_API_KEY
