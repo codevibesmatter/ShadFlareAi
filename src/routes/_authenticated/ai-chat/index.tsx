@@ -130,15 +130,15 @@ function ChatPage() {
       setMessages([])
       setIsPanelOpen(false)
 
-      // Update URL immediately with new conversationId (preserve agentId)
-      console.log('🔗 New chat - updating URL with new conversationId:', newId, 'agentId:', agentId)
+      // Update URL immediately with new conversationId (preserve agentId from URL)
+      console.log('🔗 New chat - updating URL with new conversationId:', newId, 'agentId:', urlAgentId)
       navigate({
         to: '/ai-chat',
-        search: { conversationId: newId, agentId },
+        search: { conversationId: newId, agentId: urlAgentId },
         replace: true,
       })
     }
-  }, [newChatKey, currentChatKey, navigate, agentId])
+  }, [newChatKey, currentChatKey, navigate, urlAgentId])
 
   // Load existing conversation messages from backend if conversationId is present
   const { data: conversationData } = useQuery({
