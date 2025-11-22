@@ -8,8 +8,9 @@
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
 import { eq, and, desc, asc } from 'drizzle-orm';
-import { agents, knowledgeBases, memories } from 'database/schema/chat-schemas';
-import { aiLogger } from '../logging';
+import { agents } from '../../../database/schema/agents';
+import { knowledgeBases } from '../../../database/schema/knowledge-base';
+import { memories } from '../../../database/schema/memories';
 
 /**
  * Agent configuration with all necessary context

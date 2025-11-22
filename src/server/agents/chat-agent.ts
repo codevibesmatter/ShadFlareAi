@@ -21,11 +21,11 @@ import { openai } from '@ai-sdk/openai';
 import { processToolCalls, cleanupMessages } from '../lib/agent-utils';
 import { tools, executions } from '../lib/agent-tools';
 import { loadAgentContext } from '../lib/agent-context';
-import { aiLogger } from '../logging';
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
 import { eq } from 'drizzle-orm';
-import { conversation, message } from 'database/schema/chat-schemas';
+import { conversation } from '../../../database/schema/conversations';
+import { message } from '../../../database/schema/messages';
 import type { Env } from '../types/env';
 
 /**

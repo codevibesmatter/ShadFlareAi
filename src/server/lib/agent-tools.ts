@@ -10,8 +10,7 @@ import { z } from 'zod';
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
 import { eq, and, desc, asc } from 'drizzle-orm';
-import { memories } from 'database/schema/chat-schemas';
-import { aiLogger } from '../logging';
+import { memories } from '../../../database/schema/memories';
 import { getCurrentAgent } from 'agents';
 import type { Chat } from '../agents/chat-agent';
 
