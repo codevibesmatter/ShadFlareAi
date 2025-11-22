@@ -34,6 +34,11 @@ export default defineConfig(({ mode }) => ({
         target: 'http://localhost:8788',
         changeOrigin: true,
       },
+      '/agents': {
+        target: 'http://localhost:8788',
+        changeOrigin: true,
+        ws: true, // Enable WebSocket support for Agents SDK
+      },
       '/ws': {
         target: 'ws://localhost:8788',
         ws: true,

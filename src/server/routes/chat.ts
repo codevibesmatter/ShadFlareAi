@@ -1153,6 +1153,7 @@ chatApp.get('/:conversationId', zValidator('param', getConversationSchema), asyn
         title: conversation.title,
         model: conversation.model,
         toolId: conversation.toolId,
+        agentId: conversation.metadata?.agentId || conversation.toolId, // Include agentId for frontend to load agent metadata (from metadata or fallback to toolId)
         createdAt: conversation.createdAt,
         updatedAt: conversation.updatedAt,
       },

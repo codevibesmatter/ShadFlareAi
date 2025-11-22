@@ -67,7 +67,7 @@ function extractMessageContent(msg: any) {
 }
 
 function ChatPage() {
-  const { new: newChatKey, conversationId: urlConversationId, agentId } = Route.useSearch()
+  const { new: newChatKey, conversationId: urlConversationId, agentId: urlAgentId } = Route.useSearch()
   const navigate = useNavigate()
   const [selectedModel, setSelectedModel] = useState('gpt-4o')
   const invalidateConversations = useInvalidateConversations()
@@ -76,19 +76,6 @@ function ChatPage() {
   const { user } = useAuth()
   // TODO: Get organization from user membership - for now hardcode
   const organizationId = 'soloos-org-id-2025'
-
-  // Fetch agent details if agentId is provided
-  const { data: agentData } = useQuery({
-    queryKey: ['agent', agentId],
-    queryFn: async () => {
-      if (!agentId) return null
-      const response = await fetch(`/api/v1/agents/${agentId}`)
-      if (!response.ok) return null
-      const data = await response.json()
-      return data.agent
-    },
-    enabled: !!agentId,
-  })
 
   // Generate conversation ID upfront (like Vercel AI Chatbot pattern)
   // Use URL conversationId if present, otherwise generate new one
@@ -165,6 +152,22 @@ function ChatPage() {
       return response.json()
     },
     enabled: !!effectiveConversationId && !!urlConversationId, // Only load if navigating to existing conversation
+  })
+
+  // Derive agentId from conversation data if available, otherwise use URL param
+  const agentId = conversationData?.conversation?.agentId || urlAgentId
+
+  // Fetch agent details if agentId is available
+  const { data: agentData } = useQuery({
+    queryKey: ['agent', agentId],
+    queryFn: async () => {
+      if (!agentId) return null
+      const response = await fetch(`/api/v1/agents/${agentId}`)
+      if (!response.ok) return null
+      const data = await response.json()
+      return data.agent
+    },
+    enabled: !!agentId,
   })
 
   // Initialize artifacts as empty - loading happens in useEffect below

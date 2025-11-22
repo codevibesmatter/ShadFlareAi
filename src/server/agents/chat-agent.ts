@@ -198,7 +198,8 @@ export class Chat extends AIChatAgent<Env> {
         const [newConv] = await db.insert(conversation).values({
           userId: this.userId,
           organizationId: this.organizationId,
-          agentId: this.agentId,
+          toolId: this.agentId, // Store agentId as toolId for backward compatibility
+          metadata: { agentId: this.agentId }, // Also store in metadata
           title: 'New conversation',
           createdAt: new Date(),
           updatedAt: new Date()
