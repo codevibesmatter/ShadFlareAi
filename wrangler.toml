@@ -97,9 +97,10 @@ remote = true
 name = "AGENTS"
 class_name = "Chat"
 
-[[env.development.durable_objects.bindings]]
-name = "AI_CHAT_WEBSOCKET"
-class_name = "AIChatWebSocket"
+# Deprecated: Migrated to Agents SDK (Chat DO above)
+# [[env.development.durable_objects.bindings]]
+# name = "AI_CHAT_WEBSOCKET"
+# class_name = "AIChatWebSocket"
 
 [[env.development.durable_objects.bindings]]
 name = "VOICE_AI_WEBSOCKET"
@@ -136,9 +137,10 @@ DEEPGRAM_API_KEY = ""
 name = "AGENTS"
 class_name = "Chat"
 
-[[durable_objects.bindings]]
-name = "AI_CHAT_WEBSOCKET"
-class_name = "AIChatWebSocket"
+# Deprecated: Migrated to Agents SDK (Chat DO above)
+# [[durable_objects.bindings]]
+# name = "AI_CHAT_WEBSOCKET"
+# class_name = "AIChatWebSocket"
 
 [[durable_objects.bindings]]
 name = "VOICE_AI_WEBSOCKET"
@@ -163,6 +165,10 @@ new_sqlite_classes = ["UserSysDO"]
 [[migrations]]
 tag = "v4"
 new_sqlite_classes = ["Chat"]
+
+[[migrations]]
+tag = "v5"
+deleted_classes = ["AIChatWebSocket"]
 
 # Secrets (set via: wrangler secret put <NAME>):
 # - DATABASE_URL: Neon Postgres connection string

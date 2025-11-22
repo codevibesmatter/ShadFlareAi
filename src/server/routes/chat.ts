@@ -10,21 +10,17 @@
 
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
-import { streamText, streamObject, convertToModelMessages, generateText, tool, createUIMessageStream, createUIMessageStreamResponse, CoreMessage } from 'ai'
+import { generateText } from 'ai'
 import { requireAuth } from '../middleware/auth'
 import { injectOrganization } from '../middleware/organization'
 import { neon } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-http'
-import { eq, and, desc, asc, sql } from 'drizzle-orm'
+import { eq, and, desc, asc } from 'drizzle-orm'
 import { getModel } from '@/lib/ai-providers'
-import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import * as authSchema from '../../../database/better-auth-schema'
-import { memories } from '../../../database/schema/memories'
 import { agents } from '../../../database/schema/agents'
-import { knowledgeBases } from '../../../database/schema/knowledge-base'
 import {
-  chatRequestSchema,
   getConversationSchema,
   listConversationsSchema,
   archiveConversationSchema,
@@ -60,20 +56,24 @@ const chatApp = new Hono<{ Bindings: Env; Variables: Variables }>()
 chatApp.use('*', requireAuth)
 chatApp.use('*', injectOrganization)
 
-// Artifact schema for streamObject
-const artifactSchema = z.object({
-  title: z.string().describe('Title of the artifact'),
-  kind: z.enum(['document', 'text', 'code', 'html', 'react']).describe('Type of artifact'),
-  content: z.string().describe('The full content of the artifact'),
-  language: z.string().optional().describe('Programming language for code artifacts'),
-})
-
 /**
- * POST /api/v1/chat - Send chat message with streaming response
+ * REMOVED: POST /api/v1/chat endpoint
  *
- * Creates/updates conversation and persists messages to database
- * Returns streaming AI response using Vercel AI SDK
+ * Chat streaming now handled by Agents SDK at /api/agents/chat/*
+ * See src/server/agents/chat-agent.ts for implementation
+ * Frontend uses useAgentChatSession hook to connect to Agents SDK
+ *
+ * This file now contains ONLY conversation CRUD operations:
+ * - GET / - List conversations
+ * - GET /:id - Get conversation history
+ * - PATCH /:id - Update conversation metadata
+ * - DELETE /:id - Archive conversation
+ * - PATCH /artifact - Update artifact content
+ * - POST /:id/title - Generate conversation title
  */
+
+/*
+// DEPRECATED: Old streaming endpoint removed - Use Agents SDK /api/agents/chat/* instead
 chatApp.post('/', zValidator('json', chatRequestSchema), async (c) => {
   try {
     const { conversationId, message, messages: messagesArray, model, agentId } = c.req.valid('json')
@@ -981,8 +981,7 @@ RESPOND WITH ONLY VALID JSON, NO MARKDOWN, NO EXPLANATION:`
     return c.json({ error: 'Failed to process chat request' }, 500)
   }
 })
-
-// /artifact endpoint removed - now using createDocument tool in regular chat
+*/
 
 /**
  * PATCH /api/v1/chat/artifact - Update artifact content
@@ -1440,7 +1439,6 @@ chatApp.post(
       const { text: generatedTitle } = await generateText({
         model: aiModel,
         prompt: `Generate a concise, descriptive 3-5 word title for a conversation that starts with this user message. Return ONLY the title, no quotes or extra text:\n\n${firstMessage}`,
-        maxTokens: 20,
         temperature: 0.7,
       })
 

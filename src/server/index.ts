@@ -5,7 +5,6 @@ import { streamText } from 'ai'
 import { createWorkersAI } from 'workers-ai-provider'
 import { routeAgentRequest } from 'agents'
 import { Chat } from './agents/chat-agent'
-import { AIChatWebSocket } from './ai-chat-websocket'
 import { VoiceAIWebSocket } from './voice-ai-websocket'
 import { UserSysDO } from './durable-objects/user-sys-do'
 import { createAuth } from '../../server/auth/config'
@@ -62,7 +61,7 @@ export interface Env {
   KV: KVNamespace;
   SESSIONS: KVNamespace;
   ASSETS: Fetcher;
-  AI_CHAT_WEBSOCKET: DurableObjectNamespace;
+  AGENTS: DurableObjectNamespace;
   VOICE_AI_WEBSOCKET: DurableObjectNamespace;
   USER_SYS_DO: DurableObjectNamespace;
   R2_ASSETS?: R2Bucket;
@@ -1579,40 +1578,7 @@ app.all('/api/agents/:agent/*', async (c) => {
   }
 });
 
-// WebSocket endpoint for AI chat (must come before catch-all route)
-// TODO: This will be deprecated in favor of Agents SDK routing above
-app.get('/ws/ai-chat', async (c) => {
-  console.log('WebSocket endpoint hit:', c.req.path)
-  console.log('Headers:', Object.fromEntries(c.req.raw.headers.entries()))
-  
-  // Check for WebSocket upgrade header
-  const upgradeHeader = c.req.header('upgrade')
-  console.log('Upgrade header:', upgradeHeader)
-  
-  if (upgradeHeader !== 'websocket') {
-    console.log('Missing websocket upgrade header')
-    return c.text('Expected Upgrade: websocket', 426)
-  }
-
-  console.log('Checking Durable Object binding...')
-  if (!c.env.AI_CHAT_WEBSOCKET) {
-    console.error('AI_CHAT_WEBSOCKET binding not available - check wrangler.toml configuration')
-    return c.text('WebSocket service unavailable', 503)
-  }
-
-  try {
-    console.log('Getting Durable Object instance...')
-    const id = c.env.AI_CHAT_WEBSOCKET.idFromName('ai-chat-session')
-    const stub = c.env.AI_CHAT_WEBSOCKET.get(id)
-    
-    console.log('Forwarding to Durable Object...')
-    // Forward the request to the Durable Object
-    return stub.fetch(c.req.raw)
-  } catch (error) {
-    console.error('Durable Object error:', error)
-    return c.text('WebSocket connection failed', 500)
-  }
-})
+// Old WebSocket endpoint removed - migrated to Agents SDK at /api/agents/:agent/*
 
 // WebSocket endpoint for Voice AI (must come before catch-all route)
 app.get('/ws/voice-ai', async (c) => {
@@ -1769,4 +1735,4 @@ app.get('*', async (c) => {
 
 
 export default app
-export { Chat, AIChatWebSocket, VoiceAIWebSocket, UserSysDO }
+export { Chat, VoiceAIWebSocket, UserSysDO }
