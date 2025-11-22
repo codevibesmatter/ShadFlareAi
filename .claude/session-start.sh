@@ -1,48 +1,79 @@
 #!/bin/bash
 
-# Get today's date
+# Session directory management
 DATE=$(date '+%Y-%m-%d')
 DATE_DIR="$CLAUDE_PROJECT_DIR/sessions/${DATE}"
-
-# Create date directory if it doesn't exist
 mkdir -p "$DATE_DIR"
 
-# Check for active session marker (survives autocompact)
 ACTIVE_SESSION_FILE="$CLAUDE_PROJECT_DIR/sessions/.active-session"
 if [ -f "$ACTIVE_SESSION_FILE" ]; then
     ACTIVE_SESSION=$(cat "$ACTIVE_SESSION_FILE")
-    
-    # If active session directory exists, reuse it
     if [ -d "$ACTIVE_SESSION" ]; then
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] SESSION REUSE (active) - Directory: $ACTIVE_SESSION" >> "$CLAUDE_PROJECT_DIR/sessions/session.log"
-        echo "$ACTIVE_SESSION" > "$CLAUDE_PROJECT_DIR/sessions/current-session"
-        echo "Reusing active session: $ACTIVE_SESSION"
-        exit 0
+        PLAN_FILE="$ACTIVE_SESSION/plan.md"
+        # Continuing existing session
+        if [ -f "$PLAN_FILE" ]; then
+            cat << EOF
+📋 **Continuing Session:** $(basename "$ACTIVE_SESSION")
+
+**Existing Plan:** $PLAN_FILE
+
+Review the current plan and continue working on incomplete goals.
+EOF
+            exit 0
+        fi
     fi
 fi
 
-# Find the most recent session for today
-LAST_SESSION=$(ls -d ${DATE_DIR}/session-* 2>/dev/null | sort -V | tail -1)
-
 # Create new session
 SESSION_NUM=1
+LAST_SESSION=$(ls -d ${DATE_DIR}/session-* 2>/dev/null | sort -V | tail -1)
 if [ -n "$LAST_SESSION" ]; then
-    # Extract the session number and increment
     LAST_NUM=$(basename "$LAST_SESSION" | sed 's/session-//')
     SESSION_NUM=$((LAST_NUM + 1))
 fi
 
-# Create the new session directory
 NEW_SESSION_DIR="${DATE_DIR}/session-${SESSION_NUM}"
 mkdir -p "$NEW_SESSION_DIR"
-
-# Log the session start
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] SESSION START - Directory: $NEW_SESSION_DIR" >> "$CLAUDE_PROJECT_DIR/sessions/session.log"
-
-# Save current session info for other hooks to use
 echo "$NEW_SESSION_DIR" > "$CLAUDE_PROJECT_DIR/sessions/current-session"
-
-# Mark this as the active session (survives autocompact)
 echo "$NEW_SESSION_DIR" > "$ACTIVE_SESSION_FILE"
 
-echo "Created new session: $NEW_SESSION_DIR"
+PLAN_FILE="$NEW_SESSION_DIR/plan.md"
+
+# THIS IS THE CRITICAL PART - OUTPUT INSTRUCTIONS TO CLAUDE
+cat << 'EOF'
+# 🎯 NEW SESSION - PLANNING REQUIRED
+
+**Session Directory:** Created for today's work
+
+## Before Any Coding:
+
+1. **Understand the Request** - What does the user actually want?
+2. **Check Current State** - Read relevant files to understand what exists
+3. **Create a Plan** - Make a numbered list of steps
+4. **Get Approval** - Present plan, wait for user to confirm
+
+## Current Project Context:
+
+**Tech Stack:**
+- Frontend: React 19 + TanStack Router
+- Backend: Cloudflare Workers + Hono + Durable Objects
+- Database: Neon Postgres + Drizzle ORM
+- AI: Cloudflare Agents SDK + Vercel AI SDK
+- Storage: R2 + Cloudflare AI Search
+
+**Recent Fixes:**
+- ✅ AI Chat streaming now working (fixed API key injection in Workers)
+- ✅ Model provider selection (Claude, GPT, Grok)
+- ✅ Comprehensive debug logging added
+
+**Current Focus:**
+Continue improving AI chat features and UX
+
+## Your First Task:
+
+Ask the user: "What would you like to work on this session?"
+
+Then create a plan with numbered goals and save it to plan.md before starting any work.
+
+**DO NOT write code until the user approves your plan.**
+EOF
