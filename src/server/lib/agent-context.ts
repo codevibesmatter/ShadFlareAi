@@ -42,13 +42,13 @@ async function loadAgentConfig(
     });
 
     if (!agent) {
-      aiLogger.warn('Agent not found', { agentId, organizationId });
+      console.warn('Agent not found', { agentId, organizationId });
       return null;
     }
 
     return agent;
   } catch (error) {
-    aiLogger.error('Failed to load agent config', { error, agentId });
+    console.error('Failed to load agent config', { error, agentId });
     return null;
   }
 }
@@ -106,7 +106,7 @@ async function loadMemories(
 
     memoryContext += '═══════════════════\n';
 
-    aiLogger.info('Loaded memories', {
+    console.info('Loaded memories', {
       count: userMemories.length,
       categories: Object.keys(categorized).length
     });
@@ -114,7 +114,7 @@ async function loadMemories(
     return memoryContext;
 
   } catch (error) {
-    aiLogger.error('Failed to load memories', { error });
+    console.error('Failed to load memories', { error });
     return '';
   }
 }
@@ -130,11 +130,11 @@ async function loadRAGContext(
   aiBinding: any
 ): Promise<string> {
   try {
-    aiLogger.info('Loading RAG context', { agentId, organizationId });
+    console.info('Loading RAG context', { agentId, organizationId });
 
     // Check required bindings
     if (!aiBinding) {
-      aiLogger.warn('AI binding not available (RAG requires wrangler dev --remote)');
+      console.warn('AI binding not available (RAG requires wrangler dev --remote)');
       return '';
     }
 
@@ -151,7 +151,7 @@ async function loadRAGContext(
     });
 
     if (!agent || !agent.knowledgeBaseId) {
-      aiLogger.debug('Agent has no knowledge base assigned');
+      console.debug('Agent has no knowledge base assigned');
       return '';
     }
 
@@ -161,11 +161,11 @@ async function loadRAGContext(
     });
 
     if (!kb) {
-      aiLogger.warn('Knowledge base not found', { knowledgeBaseId: agent.knowledgeBaseId });
+      console.warn('Knowledge base not found', { knowledgeBaseId: agent.knowledgeBaseId });
       return '';
     }
 
-    aiLogger.info('Searching AI Search', {
+    console.info('Searching AI Search', {
       storeId: kb.aiSearchStoreId,
       pathPrefix: kb.r2PathPrefix
     });
@@ -179,7 +179,7 @@ async function loadRAGContext(
 
     // Filter and format results
     if (!result?.data || result.data.length === 0) {
-      aiLogger.info('No results from AI Search');
+      console.info('No results from AI Search');
       return '';
     }
 
@@ -189,7 +189,7 @@ async function loadRAGContext(
       return itemPath.startsWith(kb.r2PathPrefix);
     });
 
-    aiLogger.info('Filtered RAG results', {
+    console.info('Filtered RAG results', {
       filtered: filteredResults.length,
       total: result.data.length
     });
@@ -218,11 +218,11 @@ async function loadRAGContext(
 
     knowledgeBaseContext += '═══════════════════════════════\n';
 
-    aiLogger.info('RAG context loaded', { contextLength: knowledgeBaseContext.length });
+    console.info('RAG context loaded', { contextLength: knowledgeBaseContext.length });
     return knowledgeBaseContext;
 
   } catch (error) {
-    aiLogger.error('RAG search failed', { error });
+    console.error('RAG search failed', { error });
     // Don't block chat on RAG errors - return empty context
     return '';
   }
@@ -278,7 +278,7 @@ export async function loadAgentContext(
   aiBinding?: any
 ): Promise<AgentContext> {
   try {
-    aiLogger.info('Loading agent context', { agentId, userId, organizationId });
+    console.info('Loading agent context', { agentId, userId, organizationId });
 
     // Load agent configuration
     const agent = await loadAgentConfig(agentId, organizationId, databaseUrl);
@@ -308,7 +308,7 @@ export async function loadAgentContext(
       ragContext
     );
 
-    aiLogger.info('Agent context loaded successfully', {
+    console.info('Agent context loaded successfully', {
       agentId,
       hasMemories: !!memoriesContext,
       hasRAG: !!ragContext,
@@ -323,7 +323,7 @@ export async function loadAgentContext(
     };
 
   } catch (error) {
-    aiLogger.error('Failed to load agent context', { error, agentId });
+    console.error('Failed to load agent context', { error, agentId });
 
     // Return minimal context on error
     return {

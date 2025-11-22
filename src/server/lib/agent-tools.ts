@@ -41,11 +41,11 @@ export const queryMemories = tool({
         return 'Error: User or organization context not available';
       }
 
-      aiLogger.info('Querying memories', { query, userId, organizationId });
+      console.info('Querying memories', { query, userId, organizationId });
 
       // Check if DATABASE_URL is available
       if (!env.DATABASE_URL) {
-        aiLogger.error('DATABASE_URL not available');
+        console.error('DATABASE_URL not available');
         return `Error: Database connection not configured`;
       }
 
@@ -83,11 +83,11 @@ export const queryMemories = tool({
         result += `- ${mem.key}: ${mem.value}\n`;
       });
 
-      aiLogger.info('Memory query completed', { matchCount: relevantMemories.length });
+      console.info('Memory query completed', { matchCount: relevantMemories.length });
       return result;
 
     } catch (error) {
-      aiLogger.error('Failed to query memories', { error });
+      console.error('Failed to query memories', { error });
       return `Error querying memories: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
