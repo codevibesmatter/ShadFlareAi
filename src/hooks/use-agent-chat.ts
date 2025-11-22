@@ -84,8 +84,8 @@ export function useAgentChatSession({
     // Use conversationId as the unique agent name to ensure 1:1 mapping with Durable Object
     // This ensures state isolation and correct history loading
     name: conversationId || 'default',
-    // Pass context in request body (mapped to query params or body by SDK)
-    body: {
+    // Pass context as query parameters (will be added to WebSocket URL)
+    query: {
       agentId,
       userId,
       organizationId,
