@@ -24,8 +24,8 @@ import { loadAgentContext } from '../lib/agent-context';
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
 import { eq } from 'drizzle-orm';
-import { conversation } from '../../../database/schema/conversations';
-import { message } from '../../../database/schema/messages';
+import { conversations as conversation } from '../../../database/schema/conversations';
+import { messages as message } from '../../../database/schema/messages';
 import type { Env } from '../types/env';
 
 /**
@@ -69,7 +69,7 @@ export class Chat extends AIChatAgent<Env> {
         this.conversationId = (initialMessage.metadata as any).conversationId;
       }
 
-      aiLogger.info('Chat message received', {
+      console.log('💬 Chat message received', {
         userId: this.userId,
         organizationId: this.organizationId,
         agentId: this.agentId,
@@ -99,7 +99,7 @@ export class Chat extends AIChatAgent<Env> {
         this.env.AI
       );
 
-      aiLogger.info('Agent context loaded', {
+      console.log('Agent context loaded', {
         model: agentContext.model,
         agentName: agentContext.agentName,
         promptLength: agentContext.systemPrompt.length
@@ -154,7 +154,7 @@ export class Chat extends AIChatAgent<Env> {
         try {
           await this.saveConversationToDatabase(event);
         } catch (error) {
-          aiLogger.error('Failed to save conversation', { error });
+          console.error('Failed to save conversation', { error });
         }
 
         // Call original onFinish
@@ -166,7 +166,7 @@ export class Chat extends AIChatAgent<Env> {
       return createUIMessageStreamResponse({ stream });
 
     } catch (error) {
-      aiLogger.error('Chat message handler failed', { error });
+      console.error('Chat message handler failed', { error });
       throw error;
     }
   }
@@ -177,11 +177,11 @@ export class Chat extends AIChatAgent<Env> {
   private async saveConversationToDatabase(event: any) {
     try {
       if (!this.userId || !this.organizationId || !this.agentId) {
-        aiLogger.warn('Cannot save: missing context');
+        console.warn('Cannot save: missing context');
         return;
       }
 
-      aiLogger.info('Saving conversation to database', {
+      console.log('Saving conversation to database', {
         conversationId: this.conversationId,
         messageCount: this.messages.length
       });
@@ -207,7 +207,7 @@ export class Chat extends AIChatAgent<Env> {
         convId = newConv.id;
         this.conversationId = convId;
 
-        aiLogger.info('Created new conversation', { conversationId: convId });
+        console.log('Created new conversation', { conversationId: convId });
       } else {
         // Update existing conversation timestamp
         await db
@@ -256,13 +256,13 @@ export class Chat extends AIChatAgent<Env> {
         });
       }
 
-      aiLogger.info('Conversation saved successfully', {
+      console.log('Conversation saved successfully', {
         conversationId: convId,
         messagesSaved: this.messages.length
       });
 
     } catch (error) {
-      aiLogger.error('Failed to save conversation to database', { error });
+      console.error('Failed to save conversation to database', { error });
       // Don't throw - we don't want to break the chat stream
     }
   }
@@ -273,7 +273,7 @@ export class Chat extends AIChatAgent<Env> {
    */
   async executeTask(description: string, _task: any) {
     try {
-      aiLogger.info('Executing scheduled task', { description });
+      console.log('Executing scheduled task', { description });
 
       // Add task execution message to conversation
       await this.saveMessages([
@@ -293,9 +293,9 @@ export class Chat extends AIChatAgent<Env> {
         }
       ]);
 
-      aiLogger.info('Scheduled task executed', { description });
+      console.log('Scheduled task executed', { description });
     } catch (error) {
-      aiLogger.error('Failed to execute scheduled task', { error });
+      console.error('Failed to execute scheduled task', { error });
     }
   }
 }
