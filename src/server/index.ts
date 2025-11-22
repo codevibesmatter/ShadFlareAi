@@ -1735,4 +1735,5 @@ app.get('*', async (c) => {
 
 
 export default app
-export { Chat, VoiceAIWebSocket, UserSysDO }
+// Export with lowercase 'chat' for Agents SDK routing (matches agent: 'chat' in frontend)
+export { Chat as chat, VoiceAIWebSocket, UserSysDO }
