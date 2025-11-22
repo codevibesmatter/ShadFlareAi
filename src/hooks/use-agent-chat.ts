@@ -9,7 +9,6 @@ import { useAgent } from 'agents/react';
 import { useAgentChat } from 'agents/ai-react';
 import type { UIMessage } from '@ai-sdk/react';
 import { useCallback, useMemo } from 'react';
-import { nanoid } from 'nanoid';
 
 /**
  * Props for useAgentChatSession hook
@@ -207,42 +206,4 @@ export function useAgentChatSession({
     clearHistory,
     rawMessages
   };
-}
-
-/**
- * Legacy hook adapter for backward compatibility
- *
- * Returns tuple format [state, actions] like the old useWebSocketChat
- */
-export function useWebSocketChatAdapter(props: UseAgentChatSessionProps) {
-  const session = useAgentChatSession(props);
-
-  const state = {
-    messages: session.messages,
-    isConnected: session.isConnected,
-    isLoading: session.isLoading,
-    error: session.error?.message || null,
-    sessionId: props.conversationId || null
-  };
-
-  const actions = {
-    sendMessage: (content: string) => session.sendMessage(content),
-    changeModel: (model: string) => {
-      // Model change not directly supported - would need to reconnect
-      console.warn('Model change not supported in Agents SDK - use agentId instead');
-    },
-    connect: () => {
-      // Auto-connected via useAgent
-      console.log('Auto-connected via Agents SDK');
-    },
-    disconnect: () => {
-      session.stop();
-    },
-    retry: () => {
-      // Retry not needed - SDK handles reconnection
-      console.log('Retry handled automatically by Agents SDK');
-    }
-  };
-
-  return [state, actions] as const;
 }

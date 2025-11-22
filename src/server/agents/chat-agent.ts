@@ -17,8 +17,7 @@ import {
   convertToModelMessages,
   createUIMessageStreamResponse
 } from 'ai';
-import { openai } from '@ai-sdk/openai';
-import { anthropic } from '@ai-sdk/anthropic';
+import { getModel } from '../../lib/ai-providers';
 import { processToolCalls, cleanupMessages } from '../lib/agent-utils';
 import { tools, executions } from '../lib/agent-tools';
 import { loadAgentContext } from '../lib/agent-context';
@@ -277,17 +276,12 @@ export class Chat extends AIChatAgent<Env> {
           console.log('🔑 API Keys check:', {
             hasAnthropicKey: !!this.env.ANTHROPIC_API_KEY,
             hasOpenAIKey: !!this.env.OPENAI_API_KEY,
-            anthropicKeyLength: this.env.ANTHROPIC_API_KEY?.length || 0,
+            hasXAIKey: !!this.env.XAI_API_KEY,
             modelName
           });
 
-          const model = modelName.startsWith('claude-')
-            ? anthropic(modelName, {
-                apiKey: this.env.ANTHROPIC_API_KEY
-              })
-            : openai(modelName, {
-                apiKey: this.env.OPENAI_API_KEY
-              });
+          // Use helper function that properly handles Cloudflare Workers env
+          const model = getModel(this.env, modelName);
 
           // Stream text with tools
           const result = streamText({
