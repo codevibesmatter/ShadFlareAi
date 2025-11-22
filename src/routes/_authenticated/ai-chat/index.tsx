@@ -4,12 +4,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Bot, Loader2 } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import { useInvalidateConversations } from '@/hooks/use-conversations'
-import { useWebSocketChat } from '@/hooks/use-websocket-chat'
+import { useAgentChatSession } from '@/hooks/use-agent-chat'
 import { useAuth } from '@/stores/auth-simple'
 import { getAgentIconSrc, getAgentEmoji } from '@/features/ai-chat/utils/get-agent-icon'
 import { ArtifactSidePanel } from '@/components/artifacts/artifact-side-panel'
 import { ArtifactPreviewCard } from '@/components/artifacts/artifact-preview-card'
+import { ToolConfirmationCard } from '@/components/ai-elements/tool-confirmation-card'
 import type { Artifact } from '@/types/artifacts'
+import { isToolUIPart } from 'ai'
 import {
   Conversation,
   ConversationContent,
@@ -173,17 +175,15 @@ function ChatPage() {
   // Track artifacts created during current streaming session (to update with messageId later)
   const pendingArtifactIdsRef = useRef<Set<string>>(new Set())
 
-  // WebSocket chat integration (replaces HTTP useChat)
-  const [wsState, wsActions] = useWebSocketChat({
+  // Agents SDK chat integration
+  const agentSession = useAgentChatSession({
     model: selectedModel,
     conversationId: effectiveConversationId,
     userId: user?.id,
     organizationId,
     agentId,
-    enableArtifacts: true,
-    autoConnect: true,
 
-    // Artifact event handlers
+    // Artifact event handlers (kept for backward compatibility)
     onArtifactMetadata: useCallback(({ artifactId, metadata }) => {
       // Track this artifact ID for later messageId update
       pendingArtifactIdsRef.current.add(artifactId)
@@ -258,19 +258,19 @@ function ChatPage() {
     }, [invalidateConversations]),
   })
 
-  // Use WebSocket messages state
-  const [messages, setMessages] = useState(wsState.messages)
-  const isLoading = wsState.isLoading
-  const error = wsState.error ? { message: wsState.error } : null
-  const isConnected = wsState.isConnected
+  // Use Agents SDK messages state
+  const [messages, setMessages] = useState(agentSession.messages)
+  const isLoading = agentSession.isLoading || agentSession.isStreaming
+  const error = agentSession.error ? { message: agentSession.error.message } : null
+  const isConnected = agentSession.isConnected
 
-  // Map WebSocket state to useChat-compatible status for UI components
-  const status = isLoading ? 'streaming' : isConnected ? 'awaiting_message' : 'idle'
+  // Map Agents SDK state to useChat-compatible status for UI components
+  const status = agentSession.isStreaming ? 'streaming' : agentSession.isConnected ? 'awaiting_message' : 'idle'
 
-  // Sync WebSocket messages to local state
+  // Sync Agents SDK messages to local state
   useEffect(() => {
-    setMessages(wsState.messages)
-  }, [wsState.messages])
+    setMessages(agentSession.messages)
+  }, [agentSession.messages])
 
   // Load messages from backend when conversation data is fetched
   useEffect(() => {
@@ -332,13 +332,13 @@ function ChatPage() {
       if (!text?.trim()) return
 
       if (!isConnected) {
-        console.error('❌ WebSocket not connected')
+        console.error('❌ Agents SDK not connected')
         return
       }
 
       try {
-        // Send via WebSocket (context already passed in hook initialization)
-        wsActions.sendMessage(text)
+        // Send via Agents SDK (context already passed in hook initialization)
+        await agentSession.sendMessage(text)
 
         // Invalidate conversations list on first message
         if (messages.length === 0) {
@@ -351,7 +351,7 @@ function ChatPage() {
         console.error('❌ Send failed:', err)
       }
     },
-    [wsActions, isConnected, messages.length, invalidateConversations]
+    [agentSession.sendMessage, isConnected, messages.length, invalidateConversations]
   )
 
   return (
@@ -437,6 +437,30 @@ function ChatPage() {
                     </div>
                   </MessageContent>
                 </Message>
+              )}
+
+              {/* Tool Confirmation Cards (requires human approval) */}
+              {agentSession.rawMessages.map((msg) =>
+                msg.parts?.map((part: any) => {
+                  // Check if this is a tool part that needs confirmation
+                  if (
+                    isToolUIPart(part) &&
+                    part.state === 'input-available' &&
+                    !part.output
+                  ) {
+                    return (
+                      <div key={part.toolCallId} className="px-4 mb-4">
+                        <ToolConfirmationCard
+                          toolName={part.type.replace('tool-', '')}
+                          toolCallId={part.toolCallId}
+                          input={part.input}
+                          onConfirm={agentSession.confirmTool}
+                        />
+                      </div>
+                    );
+                  }
+                  return null;
+                })
               )}
 
               {/* Artifact cards (clickable to toggle panel) */}

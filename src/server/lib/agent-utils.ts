@@ -10,14 +10,10 @@ import type {
   ToolCallOptions
 } from 'ai';
 import { convertToModelMessages, isToolUIPart } from 'ai';
+import { APPROVAL } from '../../lib/agent-constants';
 
-/**
- * Approval constants for tool confirmation
- */
-export const APPROVAL = {
-  YES: "Yes, confirmed.",
-  NO: "No, denied."
-} as const;
+// Re-export for backward compatibility
+export { APPROVAL };
 
 /**
  * Type guard for valid tool names
