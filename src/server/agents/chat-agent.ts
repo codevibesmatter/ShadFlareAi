@@ -18,6 +18,7 @@ import {
   createUIMessageStreamResponse
 } from 'ai';
 import { openai } from '@ai-sdk/openai';
+import { anthropic } from '@ai-sdk/anthropic';
 import { processToolCalls, cleanupMessages } from '../lib/agent-utils';
 import { tools, executions } from '../lib/agent-tools';
 import { loadAgentContext } from '../lib/agent-context';
@@ -270,8 +271,15 @@ export class Chat extends AIChatAgent<Env> {
             executions
           });
 
-          // Configure AI model
-          const model = openai(agentContext.model);
+          // Configure AI model with correct provider
+          const modelName = agentContext.model;
+          const model = modelName.startsWith('claude-')
+            ? anthropic(modelName, {
+                apiKey: this.env.ANTHROPIC_API_KEY
+              })
+            : openai(modelName, {
+                apiKey: this.env.OPENAI_API_KEY
+              });
 
           // Stream text with tools
           const result = streamText({
