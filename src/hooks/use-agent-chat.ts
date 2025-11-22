@@ -143,12 +143,13 @@ export function useAgentChatSession({
     metadata?: Record<string, unknown>
   ) => {
     if (!agentId || !userId || !organizationId) {
-      console.error('Missing required context for sending message:', {
+      const error = new Error('Missing required context for sending message');
+      console.error(error.message, {
         agentId,
         userId,
         organizationId
       });
-      return;
+      throw error;
     }
 
     // Send message via SDK with context in metadata

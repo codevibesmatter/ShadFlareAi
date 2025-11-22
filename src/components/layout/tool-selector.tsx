@@ -16,7 +16,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { useAgents } from '@/hooks/use-agents'
 import { Skeleton } from '@/components/ui/skeleton'
-import { nanoid } from 'nanoid'
 import { getAgentIconSrc, getAgentEmoji } from '@/features/ai-chat/utils/get-agent-icon'
 
 interface ToolSelectorProps {
@@ -38,13 +37,12 @@ export function ToolSelector({ trigger, onSelect }: ToolSelectorProps) {
     // Trigger callback if provided
     onSelect?.(agentId)
 
-    // Navigate to chat with new conversation ID and agent ID
-    const conversationId = nanoid()
+    // Navigate to chat with agent ID only
+    // Let the chat page generate its own conversationId
     navigate({
       to: '/ai-chat',
       search: {
         new: Date.now().toString(),
-        conversationId,
         agentId,
       },
     })

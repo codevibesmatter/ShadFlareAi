@@ -268,7 +268,13 @@ function ChatPage() {
   const isConnected = agentSession.isConnected
 
   // Map Agents SDK state to useChat-compatible status for UI components
-  const status = agentSession.isStreaming ? 'streaming' : agentSession.isConnected ? 'awaiting_message' : 'idle'
+  const status = agentSession.isStreaming
+    ? 'streaming'
+    : agentSession.isLoading
+      ? 'submitted'  // Show thinking indicator when loading
+      : agentSession.isConnected
+        ? 'awaiting_message'
+        : 'idle'
 
   // Clear agent history when conversation changes (prevent message merging)
   // Use ref to track previous conversationId to avoid infinite loops
