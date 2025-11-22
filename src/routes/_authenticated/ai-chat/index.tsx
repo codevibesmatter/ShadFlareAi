@@ -271,15 +271,19 @@ function ChatPage() {
   const status = agentSession.isStreaming ? 'streaming' : agentSession.isConnected ? 'awaiting_message' : 'idle'
 
   // Clear agent history when conversation changes (prevent message merging)
+  // Use ref to track previous conversationId to avoid infinite loops
+  const prevConversationIdRef = useRef<string | null>(null)
   useEffect(() => {
-    console.log('🔄 Conversation changed, clearing agent history:', effectiveConversationId)
-    // Clear local messages
-    setMessages([])
-    // Clear Agents SDK history to prevent messages from different conversations merging
-    if (agentSession.clearHistory) {
-      agentSession.clearHistory()
+    if (prevConversationIdRef.current && prevConversationIdRef.current !== effectiveConversationId) {
+      console.log('🔄 Conversation changed, clearing agent history from', prevConversationIdRef.current, 'to', effectiveConversationId)
+      // Clear Agents SDK history to prevent messages from different conversations merging
+      if (agentSession.clearHistory) {
+        agentSession.clearHistory()
+      }
     }
-  }, [effectiveConversationId, agentSession.clearHistory])
+    prevConversationIdRef.current = effectiveConversationId
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveConversationId]) // Only depend on conversationId, not clearHistory function
 
   // Sync Agents SDK messages to local state
   useEffect(() => {
