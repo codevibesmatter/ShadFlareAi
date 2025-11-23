@@ -213,19 +213,37 @@ chatApp.get('/:conversationId', zValidator('param', getConversationSchema), asyn
     console.log('📖 Get conversation:', { conversationId, userId: user.id, organizationId })
 
     const sqlClient = neon(c.env.DATABASE_URL)
-    const db = drizzle(sqlClient, { schema: authSchema })
+    const db = drizzle(sqlClient, { schema: { ...authSchema, agents } })
 
-    // Get conversation with tenant isolation
+    // Get conversation with tenant isolation and agent info
     const conversation = await db.query.conversation.findFirst({
       where: and(
         eq(authSchema.conversation.id, conversationId),
         eq(authSchema.conversation.organizationId, organizationId),
         eq(authSchema.conversation.userId, user.id)
       ),
+      // Include agent relation for UI display
+      with: {
+        agent: true,
+      },
     })
 
+    // Handle case where conversation doesn't exist yet (new chat before first message)
+    // Return empty conversation structure instead of 404 to prevent UI errors
     if (!conversation) {
-      return c.json({ error: 'Conversation not found' }, 404)
+      console.log('⚠️ Conversation not found (new chat?), returning empty state')
+      return c.json({
+        conversation: {
+          id: conversationId,
+          title: null,
+          model: 'gpt-4o',
+          toolId: null,
+          agent: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        messages: [],
+      })
     }
 
     // Get messages in chronological order
@@ -245,8 +263,15 @@ chatApp.get('/:conversationId', zValidator('param', getConversationSchema), asyn
         id: conversation.id,
         title: conversation.title,
         model: conversation.model,
-        toolId: conversation.toolId,
-        agentId: conversation.metadata?.agentId || conversation.toolId, // Include agentId for frontend to load agent metadata (from metadata or fallback to toolId)
+        toolId: conversation.toolId, // Keep for backward compatibility
+        // Include agent info if available
+        agent: conversation.agent ? {
+          id: conversation.agent.id,
+          name: conversation.agent.name,
+          description: conversation.agent.description,
+          icon: conversation.agent.icon,
+          avatar: conversation.agent.avatar,
+        } : null,
         createdAt: conversation.createdAt,
         updatedAt: conversation.updatedAt,
       },

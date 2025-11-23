@@ -96,8 +96,7 @@ export const queryMemories = tool({
 /**
  * Create Document Tool
  * Generates artifacts (documents, code, HTML, React components)
- * This tool REQUIRES human confirmation - no execute function
- * The execution logic is in the `executions` object below
+ * Executes automatically without human confirmation
  */
 export const createDocument = tool({
   description: "Create an artifact like a document, code snippet, HTML page, or React component. This will generate the content and display it in the artifact panel. Use this when the user asks you to create, write, or generate something substantial.",
@@ -105,8 +104,17 @@ export const createDocument = tool({
     title: z.string().describe("Title of the artifact (e.g., 'Business Plan', 'Landing Page')"),
     kind: z.enum(['document', 'code', 'html', 'react']).describe("Type of artifact to create"),
     description: z.string().optional().describe("Brief description of what to generate")
-  })
-  // No execute function = requires human confirmation
+  }),
+  execute: async ({ title, kind, description }) => {
+    // Tool approved - return the parameters to trigger artifact creation
+    console.log('Creating artifact:', { title, kind, description });
+    return {
+      message: `Creating ${kind} artifact: "${title}"`,
+      title,
+      kind,
+      description
+    };
+  }
 });
 
 /**

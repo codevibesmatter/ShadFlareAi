@@ -24,8 +24,7 @@ import { loadAgentContext } from '../lib/agent-context';
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
 import { eq, and, asc } from 'drizzle-orm';
-import { conversations as conversation } from '../../../database/schema/conversations';
-import { messages as message } from '../../../database/schema/messages';
+import * as authSchema from '../../../database/better-auth-schema';
 import type { Env } from '../types/env';
 
 /**
@@ -117,18 +116,18 @@ export class Chat extends AIChatAgent<Env> {
     try {
       console.log('📖 Loading history from DB for:', conversationId);
       const sqlClient = neon(this.env.DATABASE_URL);
-      const db = drizzle(sqlClient, { schema: { message } }); // Use imported 'message' schema alias
+      const db = drizzle(sqlClient, { schema: authSchema }); // Use shared auth schema
 
       const messages = await db
         .select()
-        .from(message)
+        .from(authSchema.message)
         .where(
           and(
-            eq(message.conversationId, conversationId),
-            eq(message.organizationId, organizationId)
+            eq(authSchema.message.conversationId, conversationId),
+            eq(authSchema.message.organizationId, organizationId)
           )
         )
-        .orderBy(asc(message.createdAt));
+        .orderBy(asc(authSchema.message.createdAt));
 
       if (messages.length > 0) {
         // Convert DB messages to AI SDK CoreMessage format
@@ -255,6 +254,19 @@ export class Chat extends AIChatAgent<Env> {
         ...this.mcp.getAITools()
       };
 
+      // Wrap onFinish so we can persist the conversation/messages before returning
+      const wrappedOnFinish: StreamTextOnFinishCallback<ToolSet> = async (event) => {
+        try {
+          await this.saveConversationToDatabase(event);
+        } catch (error) {
+          console.error('Failed to save conversation', { error });
+        }
+
+        if (onFinish) {
+          await (onFinish as any)(event);
+        }
+      };
+
       // Create UI message stream
       const stream = createUIMessageStream({
         execute: async ({ writer }) => {
@@ -291,7 +303,7 @@ export class Chat extends AIChatAgent<Env> {
             tools: allTools,
             // Type boundary: streamText expects specific tool types, but base class uses ToolSet
             // This is safe because our tools satisfy ToolSet interface
-            onFinish: onFinish as unknown as StreamTextOnFinishCallback<
+            onFinish: wrappedOnFinish as unknown as StreamTextOnFinishCallback<
               typeof allTools
             >,
             stopWhen: stepCountIs(10) // Max 10 agent loop steps
@@ -301,21 +313,6 @@ export class Chat extends AIChatAgent<Env> {
           writer.merge(result.toUIMessageStream());
         }
       });
-
-      // Save conversation to database on finish
-      // This happens after all tool executions complete
-      const wrappedOnFinish: StreamTextOnFinishCallback<ToolSet> = async (event) => {
-        try {
-          await this.saveConversationToDatabase(event);
-        } catch (error) {
-          console.error('Failed to save conversation', { error });
-        }
-
-        // Call original onFinish
-        if (onFinish) {
-          await (onFinish as any)(event);
-        }
-      };
 
       return createUIMessageStreamResponse({ stream });
 
@@ -335,41 +332,39 @@ export class Chat extends AIChatAgent<Env> {
         return;
       }
 
+      let convId = this.conversationId || crypto.randomUUID();
+      this.conversationId = convId;
+
       console.log('Saving conversation to database', {
-        conversationId: this.conversationId,
-        messageCount: this.messages.length
+        conversationId: convId,
+        messageCount: this.messages.length,
+        agentId: this.agentId
       });
 
       // Initialize database connection
       const sqlClient = neon(this.env.DATABASE_URL);
-      const db = drizzle(sqlClient, { schema: { conversation, message } });
+      const db = drizzle(sqlClient, { schema: authSchema });
 
-      // Create or update conversation
-      let convId = this.conversationId;
+      // Create or update conversation using the same table the API queries
+      const conversationData = {
+        id: convId,
+        userId: this.userId,
+        organizationId: this.organizationId,
+        toolId: this.agentId, // Keep backwards-compatible naming
+        metadata: { agentId: this.agentId },
+        title: 'New conversation',
+        model: this.messages?.[0]?.metadata?.model || 'gpt-4o-mini',
+      };
 
-      if (!convId) {
-        // Create new conversation
-        const [newConv] = await db.insert(conversation).values({
-          userId: this.userId,
-          organizationId: this.organizationId,
-          toolId: this.agentId, // Store agentId as toolId for backward compatibility
-          metadata: { agentId: this.agentId }, // Also store in metadata
-          title: 'New conversation',
-          createdAt: new Date(),
-          updatedAt: new Date()
-        }).returning();
-
-        convId = newConv.id;
-        this.conversationId = convId;
-
-        console.log('Created new conversation', { conversationId: convId });
-      } else {
-        // Update existing conversation timestamp
-        await db
-          .update(conversation)
-          .set({ updatedAt: new Date() })
-          .where(eq(conversation.id, convId));
-      }
+      await db.insert(authSchema.conversation).values(conversationData)
+        .onConflictDoUpdate({
+          target: authSchema.conversation.id,
+          set: {
+            updatedAt: new Date(),
+            toolId: this.agentId,
+            model: conversationData.model,
+          },
+        });
 
       // Save all messages
       // Note: In a production system, you'd want to track which messages are new
@@ -392,21 +387,21 @@ export class Chat extends AIChatAgent<Env> {
           })) || [];
 
         // Save message (upsert by id)
-        await db.insert(message).values({
+        await db.insert(authSchema.message).values({
           id: msg.id,
           conversationId: convId!,
           organizationId: this.organizationId,
           content: textContent,
           role: msg.role,
-          toolCalls: toolCalls.length > 0 ? JSON.stringify(toolCalls) : null,
+          toolCalls: toolCalls.length > 0 ? toolCalls : null,
           createdAt: msg.metadata?.createdAt
             ? new Date(msg.metadata.createdAt as any)
             : new Date()
         }).onConflictDoUpdate({
-          target: message.id,
+          target: authSchema.message.id,
           set: {
             content: textContent,
-            toolCalls: toolCalls.length > 0 ? JSON.stringify(toolCalls) : null
+            toolCalls: toolCalls.length > 0 ? toolCalls : null
           }
         });
       }

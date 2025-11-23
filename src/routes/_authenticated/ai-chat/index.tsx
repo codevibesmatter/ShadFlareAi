@@ -10,6 +10,7 @@ import { getAgentIconSrc, getAgentEmoji } from '@/features/ai-chat/utils/get-age
 import { ArtifactSidePanel } from '@/components/artifacts/artifact-side-panel'
 import { ArtifactPreviewCard } from '@/components/artifacts/artifact-preview-card'
 import { ToolConfirmationCard } from '@/components/ai-elements/tool-confirmation-card'
+import { ToolInvocation } from '@/components/ai-elements/tool-invocation'
 import type { Artifact } from '@/types/artifacts'
 import { isToolUIPart } from 'ai'
 import {
@@ -140,6 +141,19 @@ function ChatPage() {
     }
   }, [newChatKey, currentChatKey, navigate, urlAgentId])
 
+  // If we're on /ai-chat without a conversationId, push the generated ID into the URL
+  // BUT: Skip this if we're in the middle of creating a new chat (newChatKey exists)
+  // to avoid fighting with the new chat effect above
+  useEffect(() => {
+    if (!urlConversationId && effectiveConversationId && !newChatKey) {
+      navigate({
+        to: '/ai-chat',
+        search: { conversationId: effectiveConversationId, agentId: urlAgentId },
+        replace: true,
+      })
+    }
+  }, [urlConversationId, effectiveConversationId, navigate, urlAgentId, newChatKey])
+
   // Load existing conversation messages from backend if conversationId is present
   const { data: conversationData } = useQuery({
     queryKey: ['conversation', effectiveConversationId],
@@ -155,7 +169,8 @@ function ChatPage() {
   })
 
   // Derive agentId from conversation data if available, otherwise use URL param
-  const agentId = conversationData?.conversation?.agentId || urlAgentId
+  // Backend stores agentId as toolId field for backward compatibility
+  const agentId = conversationData?.conversation?.toolId || urlAgentId
 
   // Fetch agent details if agentId is available
   const { data: agentData } = useQuery({
@@ -177,6 +192,9 @@ function ChatPage() {
 
   // Track artifacts created during current streaming session (to update with messageId later)
   const pendingArtifactIdsRef = useRef<Set<string>>(new Set())
+
+  // Track approved tool call IDs to hide confirmation cards immediately
+  const [approvedToolIds, setApprovedToolIds] = useState<Set<string>>(new Set())
 
   // Agents SDK chat integration
   const agentSession = useAgentChatSession({
@@ -276,6 +294,16 @@ function ChatPage() {
         ? 'awaiting_message'
         : 'idle'
 
+  // Refresh the sidebar once a message finishes streaming/saving
+  const wasInFlightRef = useRef(false)
+  useEffect(() => {
+    const inFlight = agentSession.isLoading || agentSession.isStreaming
+    if (wasInFlightRef.current && !inFlight && messages.length > 0) {
+      invalidateConversations()
+    }
+    wasInFlightRef.current = inFlight
+  }, [agentSession.isLoading, agentSession.isStreaming, messages.length, invalidateConversations])
+
   // Clear agent history when conversation changes (prevent message merging)
   // Use ref to track previous conversationId to avoid infinite loops
   const prevConversationIdRef = useRef<string | null>(null)
@@ -286,6 +314,8 @@ function ChatPage() {
       if (agentSession.clearHistory) {
         agentSession.clearHistory()
       }
+      // Clear approved tool IDs for new conversation
+      setApprovedToolIds(new Set())
     }
     prevConversationIdRef.current = effectiveConversationId
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -301,16 +331,46 @@ function ChatPage() {
     if (conversationData && typeof conversationData === 'object' && 'messages' in conversationData && Array.isArray(conversationData.messages)) {
       setMessages(conversationData.messages.map((msg: any) => {
         const content = extractMessageContent(msg)
+        
+        // Reconstruct parts if possible for rich history rendering
+        // This allows displaying tool calls from history
+        let parts: any[] = []
+        
+        // 1. Add text content part
+        if (content) {
+          parts.push({ type: 'text', text: content })
+        } else if (!content && (!msg.toolCalls || msg.toolCalls.length === 0)) {
+          // Empty message fallback
+          parts.push({ type: 'text', text: '' })
+        }
+        
+        // 2. Add tool call parts
+        if (msg.toolCalls) {
+          try {
+            const toolCalls = typeof msg.toolCalls === 'string' 
+              ? JSON.parse(msg.toolCalls) 
+              : msg.toolCalls
+              
+            toolCalls.forEach((tc: any) => {
+              parts.push({
+                type: 'tool-invocation',
+                toolCallId: tc.toolCallId,
+                toolName: tc.toolName,
+                args: tc.input,
+                state: tc.output ? 'result' : 'call',
+                result: tc.output
+              })
+            })
+          } catch (e) {
+            console.error('Failed to parse tool calls from history:', e)
+          }
+        }
 
-        // AI SDK v5 requires either content (string) OR parts (array with at least one item)
-        // If no content, provide parts with empty text to satisfy schema
         return {
           id: msg.id,
           role: msg.role,
-          ...(content
-            ? { content }
-            : { parts: [{ type: 'text', text: '' }] }
-          ),
+          content: content,
+          parts: parts.length > 0 ? parts : [{ type: 'text', text: content || '' }],
         }
       }))
     }
@@ -446,13 +506,42 @@ function ChatPage() {
               {messages.map((message) => (
                 <Message key={message.id} from={message.role}>
                   <MessageContent>
-                    <MessageResponse>
-                      {message.content ||
-                       message.parts
-                        ?.filter(part => part.type === 'text')
-                        .map((part: any) => part.text)
-                        .join('') || ''}
-                    </MessageResponse>
+                    {message.parts ? (
+                      // Render parts if available (rich content with tools)
+                      message.parts.map((part: any, idx: number) => {
+                        if (part.type === 'text') {
+                          return (
+                            <MessageResponse key={idx}>
+                              {part.text}
+                            </MessageResponse>
+                          )
+                        }
+                        
+                        if (part.type === 'tool-invocation') {
+                          const toolName = part.toolName || (part as any).name
+                          // Skip showing tool invocations that are just "thinking" or internal if desired
+                          // But generally we want to show all tool calls
+                          return (
+                            <div key={idx} className="my-2">
+                              <ToolInvocation
+                                toolName={toolName}
+                                toolCallId={part.toolCallId}
+                                state={part.state}
+                                args={part.args}
+                                result={part.result}
+                              />
+                            </div>
+                          )
+                        }
+                        
+                        return null
+                      })
+                    ) : (
+                      // Fallback to content string
+                      <MessageResponse>
+                        {message.content || ''}
+                      </MessageResponse>
+                    )}
                   </MessageContent>
                 </Message>
               ))}
@@ -473,20 +562,27 @@ function ChatPage() {
 
               {/* Tool Confirmation Cards (requires human approval) */}
               {agentSession.rawMessages.map((msg) =>
-                msg.parts?.map((part: any) => {
+                msg.parts?.map((part: any, partIndex: number) => {
                   // Check if this is a tool part that needs confirmation
+                  // AND hasn't already been approved (to prevent loop)
                   if (
                     isToolUIPart(part) &&
                     part.state === 'input-available' &&
-                    !part.output
+                    !part.output &&
+                    !approvedToolIds.has(part.toolCallId)
                   ) {
                     return (
-                      <div key={part.toolCallId} className="px-4 mb-4">
+                      <div key={`${msg.id}-tool-${part.toolCallId}-${partIndex}`} className="px-4 mb-4">
                         <ToolConfirmationCard
                           toolName={part.type.replace('tool-', '')}
                           toolCallId={part.toolCallId}
                           input={part.input}
-                          onConfirm={agentSession.confirmTool}
+                          onConfirm={(toolCallId, result) => {
+                            // Mark as approved immediately to hide the card
+                            setApprovedToolIds(prev => new Set(prev).add(toolCallId));
+                            // Call the actual confirm function
+                            agentSession.confirmTool(toolCallId, result);
+                          }}
                         />
                       </div>
                     );
